@@ -231,7 +231,7 @@
 
   function findReplyBanner(tweet, quoteBox) {
     return ownNodes(tweet, 'span', quoteBox).find((span) =>
-      /^\s*Replying to\b/.test(XA.util.textOf(span))) || null;
+      !span.closest('[data-testid="tweetText"]') && /^\s*Replying to\b/.test(XA.util.textOf(span))) || null;
   }
 
   function extractReplyingTo(replySpan) {
@@ -382,6 +382,12 @@
     const replySpan = findReplyBanner(article, quoteBox);
     post.replying_to = extractReplyingTo(replySpan);
     post.is_reply = post.replying_to.length > 0 || !!replySpan;
+    const replyRow = replySpan?.closest('div');
+    const parentLink = replyRow && Array.from(replyRow.querySelectorAll('a[href*="/status/"]'))
+      .filter((anchor) => !insideQuote(quoteBox, anchor))
+      .map((anchor) => u().canonicalStatusUrl(anchor.getAttribute('href')))
+      .find((url) => url && url !== tweetUrl && /^https:\/\/x\.com\//i.test(url) && u().statusIdFromUrl(url));
+    if (parentLink) post.reply_parent_url = parentLink;
 
     const selfHandle = (post.handle || (c.author ? '@' + String(c.author).replace(/^@/, '') : ''))
       .toLowerCase();
@@ -390,10 +396,7 @@
     if (post.is_self_reply) {
       post.is_thread = true;
       if (post.thread_role === 'standalone') post.thread_role = 'reply';
-      const parentAnchor = replySpan &&
-        replySpan.closest('div') &&
-        replySpan.closest('div').querySelector('a[href*="/status/"]');
-      if (parentAnchor) post.thread_id = u().absUrl(parentAnchor.getAttribute('href'));
+      if (parentLink) post.thread_id = parentLink;
     }
 
     const mainTextEl = Array.from(article.querySelectorAll('[data-testid="tweetText"]'))

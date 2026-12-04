@@ -215,6 +215,8 @@
     out.is_thread = !!(a.is_thread || b.is_thread);
     out.is_self_reply = !!(a.is_self_reply || b.is_self_reply);
     out.thread_scraped = !!(a.thread_scraped || b.thread_scraped);
+    if (a.reply_parent_url || b.reply_parent_url) out.reply_parent_url = a.reply_parent_url || b.reply_parent_url;
+    if (a.thread_visit_url || b.thread_visit_url) out.thread_visit_url = b.thread_visit_url || a.thread_visit_url;
     if (a.thread_role && a.thread_role !== 'standalone') out.thread_role = a.thread_role;
     else if (b.thread_role) out.thread_role = b.thread_role;
     else out.thread_role = a.thread_role;

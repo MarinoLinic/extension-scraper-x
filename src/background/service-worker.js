@@ -3,6 +3,8 @@ import '../shared/messages.js';
 import '../shared/defaults.js';
 import '../shared/settings.js';
 import '../shared/post-model.js';
+import '../shared/profile-model.js';
+import '../shared/thread-review.js';
 import '../shared/filename.js';
 import '../shared/export-json.js';
 import '../shared/export-html.js';
@@ -11,6 +13,7 @@ import './database.js';
 import './run-service.js';
 import './export-service.js';
 import './thread-service.js';
+import './profile-service.js';
 
 const XA = globalThis.XArchive;
 const M = XA.messages.MSG;
@@ -36,7 +39,15 @@ XA.fulfillmentService.recoverQueues().catch(() => {});
 
 async function handleImport(msg) {
   const archive = msg.archive;
-  const { posts, envelope, warnings } = XA.postModel.postsFromImport(archive);
+  const { posts: authored, envelope, warnings } = XA.postModel.postsFromImport(archive);
+  const backupHandle = envelope?.source?.type === 'profile' && envelope.source.tab === 'archive'
+    ? XA.profileModel.parseHandle(envelope.source.handle) : null;
+  const backup = backupHandle &&
+    XA.profileModel.parseHandle(archive.profile?.handle)?.toLowerCase() === backupHandle.toLowerCase() ? archive.profile : null;
+  const reposts = backup && Array.isArray(backup.reposts)
+    ? backup.reposts.filter((post) => post && typeof post === 'object').map((post) => ({ ...post, profile_reposted: true }))
+    : [];
+  const posts = [...authored, ...reposts];
   if (!posts.length) {
     return { ok: false, error: 'No posts found in imported JSON', warnings };
   }
@@ -69,7 +80,15 @@ async function handleImport(msg) {
   }));
   const result = await XA.db.upsertPosts(run.id, normalized);
   await XA.db.patchRun(run.id, (r) => { r.stats.posts = result.count; return r; });
-  return { ok: true, runId: run.id, imported: result.count, warnings };
+  if (backup) {
+    try {
+      const restored = await XA.profileService.restoreReview(backupHandle, backup, normalized);
+      if (restored.skipped) warnings.push(restored.skipped + ' overlapping reviewed groups were kept from this browser.');
+    } catch (error) {
+      warnings.push('Reviewed groups were not restored: ' + error.message);
+    }
+  }
+  return { ok: true, runId: run.id, imported: result.count, warnings, profileHandle: backupHandle };
 }
 
 function inferSourceFromPosts(posts) {
@@ -157,6 +176,56 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     case M.IMPORT_ARCHIVE:
       respond(sendResponse, handleImport(msg));
       return true;
+    case M.LIST_PROFILES:
+      respond(sendResponse, XA.profileService.list().then((profiles) => ({ ok: true, profiles })));
+      return true;
+    case M.GET_PROFILE:
+      respond(sendResponse, XA.profileService.read(msg.handle).then(({ info, posts, reposts, groups, reviewed }) => ({
+        ok: true, info, postCount: posts.length, repostCount: reposts.length,
+        newest: posts[0]?.timestamp_iso || null, oldest: posts.filter((post) => post.timestamp_iso).at(-1)?.timestamp_iso || null,
+        groups, reviewed
+      })));
+      return true;
+    case M.SEARCH_PROFILE_POSTS:
+      respond(sendResponse, XA.profileService.read(msg.handle, { includeThreads: false })
+        .then((data) => ({ ok: true, ...XA.profileModel.search(data, msg.filter) })));
+      return true;
+    case M.TRACK_PROFILE:
+      respond(sendResponse, XA.profileService.setTracked(msg.handle, msg.tracked).then(({ handle }) => ({ ok: true, handle })));
+      return true;
+    case M.OPEN_PROFILE_SCOPE:
+      respond(sendResponse, XA.profileService.openScope(msg.handle, msg.scope).then((tabId) => ({ ok: true, tabId })));
+      return true;
+    case M.START_PROFILE_SCOPE:
+      respond(sendResponse, XA.profileService.startScope(msg.handle, msg.scope, !!msg.incremental));
+      return true;
+    case M.START_PROFILE_SEARCH:
+      respond(sendResponse, XA.profileService.startSearch(msg.handle, msg.from, msg.before));
+      return true;
+    case M.EXPORT_PROFILE:
+      respond(sendResponse, XA.exportService.exportProfile(msg.handle));
+      return true;
+    case M.GET_AI_BATCH:
+      respond(sendResponse, XA.profileService.read(msg.handle).then(({ info, posts, groups }) => {
+        const page = Math.max(0, Math.min(Math.floor((posts.length - 1) / 80), Number(msg.page) || 0));
+        return { ok: true, batch: XA.threadReview.aiInput(info.handle, posts, groups, Math.trunc(page)) };
+      }));
+      return true;
+    case M.REVIEW_THREAD_PROPOSAL:
+      respond(sendResponse, XA.profileService.read(msg.handle).then(({ info, posts }) => {
+        const groups = XA.threadReview.validateProposal(msg.proposal, posts, info.handle);
+        const ids = new Set(groups.flatMap((group) => group.ids));
+        const snippets = Object.fromEntries(posts.filter((post) => ids.has(post.id))
+          .map(({ id, text }) => [id, String(text || '').slice(0, 220)]));
+        return { ok: true, groups, snippets };
+      }));
+      return true;
+    case M.APPLY_THREAD_PROPOSAL:
+      respond(sendResponse, XA.profileService.applyProposal(msg.handle, msg.proposal).then((reviewed) => ({ ok: true, reviewed })));
+      return true;
+    case M.REMOVE_REVIEWED_THREAD:
+      respond(sendResponse, XA.profileService.removeReviewed(msg.handle, msg.rootId));
+      return true;
     case M.START_FULFILL_QUEUE:
     case M.START_THREAD_QUEUE:
       respond(sendResponse, XA.fulfillmentService.startQueue(msg));
@@ -197,8 +266,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return true;
     case M.OPEN_ARCHIVE_PAGE:
       respond(sendResponse, (async () => {
+        const handle = XA.profileModel.parseHandle(msg.handle);
         const url = chrome.runtime.getURL('src/options/options.html') +
-          (msg.runId ? '#run/' + msg.runId : '');
+          (handle ? '#profiles/' + handle : msg.runId ? '#run/' + msg.runId :
+            msg.view === 'settings' ? '#settings' : msg.view === 'profiles' ? '#profiles' : '#archives');
         await chrome.tabs.create({ url });
         return { ok: true };
       })());

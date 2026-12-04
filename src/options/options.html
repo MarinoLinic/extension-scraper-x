@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -11,12 +11,33 @@
   <img src="../../assets/icons/icon-48.png" alt="" width="28" height="28">
   <h1>X Archive</h1>
   <nav>
+    <a href="#profiles" data-tab="profiles">Profiles</a>
     <a href="#settings" data-tab="settings">Settings</a>
     <a href="#archives" data-tab="archives">Archives</a>
   </nav>
 </header>
 
 <main>
+<section id="view-profiles" class="view profile-view" hidden>
+  <div class="profile-page-head">
+    <div><h2>Profiles</h2><p class="note">Track an account and update its saved posts and replies, one tab at a time.</p></div>
+    <form id="profile-track" class="profile-track-form">
+      <label for="profile-handle">X handle or profile URL</label>
+      <div>
+        <input id="profile-handle" type="text" placeholder="@handle" required autocomplete="off" spellcheck="false">
+        <button class="primary" type="submit">Track profile</button>
+      </div>
+    </form>
+  </div>
+  <p id="profile-status" class="profile-status" role="status" hidden></p>
+  <div class="profile-layout">
+    <section class="profile-rail" aria-label="Profile list">
+      <div class="profile-rail-head"><strong>Saved accounts</strong><button id="profile-refresh" type="button">Refresh</button></div>
+      <div id="profile-list" class="profile-list"></div>
+    </section>
+    <section id="profile-detail" class="profile-detail" aria-label="Selected profile"></section>
+  </div>
+</section>
 <section id="view-settings" class="view">
   <h2>Settings</h2>
   <p class="note">Every captured batch is written to the local archive database before the page

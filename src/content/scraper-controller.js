@@ -33,6 +33,9 @@
       this.pendingRun = null;
       this.overlay = null;
       this.countTick = 0;
+      this.updateSeen = new Set();
+      this.updateOverlap = new Set();
+      this.profileHeader = null;
     }
 
     currentSource() {
@@ -129,7 +132,8 @@
         stallMs: this.currentStallMs(),
         hidden: typeof document !== 'undefined' ? !!document.hidden : false,
         message: this.message,
-        source: this.run ? this.run.source : this.currentSource()
+        source: this.run ? this.run.source : this.currentSource(),
+        ...(this.profileHeader ? { profileHeader: this.profileHeader } : {})
       };
     }
 
@@ -170,8 +174,23 @@
     }
 
     async start(run, settings) {
+      this.clearTimers();
+      if (this.run?.id !== run.id) {
+        this.collected.clear();
+        this.pendingPosts = [];
+        this.prevTail = null;
+        this.postsSinceRest = 0;
+        this.updateSeen.clear();
+        this.updateOverlap.clear();
+        this.profileHeader = run.runtime?.profileHeader || null;
+      }
       this.run = run;
       this.settings = settings;
+      if ((run.fromTop || run.profileUpdate) && !run.stats?.posts) {
+        const page = document.scrollingElement || document.documentElement;
+        if (page) page.scrollTop = 0;
+        await XA.util.sleep(250);
+      }
       this.state = 'running';
       this.stopReason = null;
       this.message = '';
@@ -203,6 +222,38 @@
     scrollHeight() {
       const el = document.scrollingElement || document.documentElement;
       return el ? el.scrollHeight : 0;
+    }
+
+    atTimelineEnd() {
+      const page = document.scrollingElement || document.documentElement;
+      const height = page?.clientHeight || window.innerHeight;
+      const timeline = document.querySelector('[data-testid="primaryColumn"]') || document;
+      const loading = Array.from(timeline.querySelectorAll('[role="progressbar"]'))
+        .some((indicator) => !indicator.closest('article'));
+      const empty = timeline.querySelector('[data-testid="emptyState"]');
+      const emptyLabel = XA.util.textOf(empty) || '';
+      const explicitlyEmpty = /no (?:posts|replies|reposts|results|media)|hasn.t (?:posted|reposted)|has not (?:posted|reposted)/i.test(emptyLabel);
+      return !!page && height > 0 && page.scrollHeight - page.scrollTop - height < 64 &&
+        !loading && (this.persistedCount > 0 || explicitlyEmpty);
+    }
+
+    reachedUpdateCheckpoint(posts) {
+      const checkpoint = this.run.profileUpdate;
+      if (!checkpoint) return false;
+      const known = new Set(checkpoint.ids);
+      for (const post of posts) {
+        if (!post.id || this.updateSeen.has(post.id) || !post.timestamp_iso ||
+            /pinned/i.test(post.social_context || '') ||
+            !XA.profileModel.postIsBy(post, this.run.source.handle)) continue;
+        this.updateSeen.add(post.id);
+        if (known.has(post.id)) this.updateOverlap.add(post.id);
+        else this.updateOverlap.clear();
+      }
+      const tail = [...posts].reverse().find((post) =>
+        post.timestamp_iso && !/pinned/i.test(post.social_context || '') &&
+        XA.profileModel.postIsBy(post, this.run.source.handle));
+      return this.updateOverlap.size >= checkpoint.minimum && known.has(tail?.id) &&
+        tail.timestamp_iso <= checkpoint.cutoff;
     }
 
     doScroll(px, humanize = true) {
@@ -248,6 +299,13 @@
         this.recoveryAttempts = 0;
       }
       this.message = hidden ? 'Hidden-tab best effort — Chrome/X may throttle loading' : '';
+      if (!hidden && this.errorSurfaceVisible()) {
+        await this.pauseWithReason('access_blocked', 'X is showing an error or access limit. Capture paused.');
+        return;
+      }
+      if (!hidden && this.run.source.type === 'profile' && !this.profileHeader) {
+        this.profileHeader = XA.sourceDetector.readProfileHeader(document, this.run.source.handle);
+      }
 
       const duration = this.settings.maxActiveDurationMs;
       if (duration && this.elapsed() >= duration) {
@@ -263,6 +321,11 @@
       if (batch.length) {
         const ok = await this.flushBatch();
         if (!ok) return;
+      }
+
+      if (this.reachedUpdateCheckpoint(extraction.posts)) {
+        await this.finish('completed', 'known_overlap', 'Recent update reached previously captured posts');
+        return;
       }
 
       if (this.reachedOldestDate()) {
@@ -308,11 +371,8 @@
             this.doScroll(this.scrollAmount(false), false);
             return;
           }
-          if (this.errorSurfaceVisible()) {
-            await this.finish('error', 'error', 'X is showing an error/retry surface');
-            return;
-          }
-          await this.finish('completed', 'completed', 'Bottom of timeline reached');
+          if (this.atTimelineEnd()) await this.finish('completed', 'completed', 'Bottom of visible timeline reached');
+          else await this.finish('limited', 'stalled', 'The timeline stopped loading before an end could be verified');
           return;
         }
       }
@@ -337,10 +397,13 @@
     }
 
     errorSurfaceVisible() {
-      const probe = document.querySelector('[data-testid="error-detail"], [data-testid="emptyState"]');
-      if (!probe) return false;
-      const txt = (XA.util.textOf(probe) || '').toLowerCase();
-      return /something went wrong|try again|error/i.test(txt);
+      const timeline = document.querySelector('[data-testid="primaryColumn"]') || document;
+      const notices = timeline.querySelectorAll('[data-testid="error-detail"], [data-testid="emptyState"], [role="alert"]');
+      return Array.from(notices).some((notice) => {
+        if (notice.closest('article')) return false;
+        const text = XA.util.textOf(notice) || '';
+        return /something went wrong|try again|rate limit|too many requests|sign in to (?:view|continue)|temporarily unavailable|posts are protected|account suspended|account doesn.t exist|you (?:are|.re) blocked|not authorized/i.test(text);
+      });
     }
 
     absorbBatch(posts) {
@@ -455,7 +518,7 @@
       if (!this.sourceMatches()) {
         this.message = 'Cannot resume here — the page shows a different source';
         this.reportState();
-        return;
+        throw new Error(this.message);
       }
       this.state = 'running';
       this.stopReason = null;
@@ -533,6 +596,7 @@
   function boot() {
     if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.onMessage) return null;
     const controller = new ScraperController();
+    const documentToken = XA.util.uid('document');
     XA.content.controller = controller;
 
     chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -543,6 +607,7 @@
           ok: true,
           source: controller.currentSource(),
           controller: controller.runtimeSnapshot(),
+          documentToken,
           runId: controller.run ? controller.run.id : null
         });
         return false;
@@ -554,7 +619,7 @@
         if (msg.action === 'start') { respond(controller.start(msg.run, msg.settings)); return true; }
         if (msg.action === 'pause') { respond(controller.pause('manual')); return true; }
         if (msg.action === 'resume') {
-          respond(controller.run ? controller.resume() : controller.start(msg.run, msg.settings));
+          respond(controller.run?.id === msg.run.id ? controller.resume() : controller.start(msg.run, msg.settings));
           return true;
         }
         if (msg.action === 'stop') { respond(controller.stop(msg.reason || 'manual')); return true; }

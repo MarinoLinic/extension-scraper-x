@@ -20,7 +20,8 @@ body {
 .xar-badge.running { color: #1d9bf0; }
 .xar-badge.resting { color: #f4a41c; }
 .xar-badge.paused { color: #ffd400; }
-.xar-badge.completed, .xar-badge.limited { color: #17bf63; }
+.xar-badge.completed { color: #17bf63; }
+.xar-badge.limited { color: #f4a41c; }
 .xar-badge.error { color: #e0245e; }
 .xar-card {
   margin: 10px 12px 0;
@@ -53,12 +54,14 @@ body {
 .xar-tip li { margin: 2px 0; }
 .xar-tip p { margin: 4px 0 0; color: #6e7f8d; }
 .xar-row { display: flex; justify-content: space-between; margin: 3px 0; }
+.xar-row[hidden] { display: none; }
 .xar-row span:first-child { color: #8b98a5; }
 .xar-controls {
   display: flex;
   gap: 6px;
   padding: 10px 12px 0;
 }
+.xar-controls:has(> button):not(:has(> button:not([hidden]))) { display: none; }
 .xar-controls button {
   flex: 1;
   font: inherit;
@@ -72,9 +75,11 @@ body {
 }
 .xar-controls button:hover:not(:disabled) { background: #38444d; }
 .xar-controls button:disabled { opacity: 0.4; cursor: default; }
-.xar-controls button.primary { background: #1d9bf0; border-color: #1d9bf0; color: #fff; }
-.xar-controls button.primary:hover:not(:disabled) { background: #1a8cd8; }
+.xar-controls button.primary { background: #65bfff; border-color: #65bfff; color: #091722; font-weight: 650; }
+.xar-controls button.primary:hover:not(:disabled) { background: #85ceff; }
 .xar-controls.secondary button { background: transparent; border-color: #38444d; color: #9db2c0; }
+.xar-controls.secondary { flex-wrap: wrap; }
+.xar-controls.secondary button { flex: 1 1 26%; }
 .xar-quick {
   margin: 8px 12px 0;
   padding: 7px 12px;

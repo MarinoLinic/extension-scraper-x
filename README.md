@@ -2,39 +2,49 @@
 
 <img src="favicon.svg" width="56" height="56" alt="X Archive project icon">
 
+X Archive saves X posts and replies from your signed-in Chromium browser. Track
+profiles, update their archives, search captured text, organize threads, and export
+JSON or searchable offline HTML.
+
 ![X Archive workflow diagram](docs/readme-workflow.svg)
 
 ## Screenshots
 
-The empty popup and settings view use isolated example state.
+The screenshots show the running extension with synthetic profiles.
 
 | Capture popup | Settings |
 | --- | --- |
 | ![Capture popup](docs/screenshots/popup.png) | ![Settings](docs/screenshots/settings.png) |
 
-A local-only **Manifest V3 Chrome extension** that archives X (Twitter) timelines to durable
-on-device storage and exports them as clean JSON and self-contained HTML reports, with an
-optional media ZIP and a user-controlled incremental archive-fulfillment phase for threads and quoted posts.
+| Timeline coverage | Browse captured posts |
+| --- | --- |
+| ![Profile coverage and update controls](docs/screenshots/profile-coverage.png) | ![Search and reading view for captured posts](docs/screenshots/profile-posts.png) |
 
-X Archive is a **DOM-based JavaScript extension**: it reads the visible rendered page of your
-own logged-in X session. It contains **no Python**, uses **no copied cookies, tokens, or
-credentials**, calls **no private GraphQL/internal APIs**, and talks to **no external service**.
-Everything it captures is stored locally in the extension's own IndexedDB until you export
-or delete it.
+![Thread proposals ready for review in the extension](docs/screenshots/profile-thread-review.png)
+
+The Manifest V3 extension reads the rendered X page and keeps records in its local
+IndexedDB. Individual runs can also export media ZIPs and visit thread or quote links.
 
 ---
 
 ## Features
 
-- **One archiver for every timeline** — profiles (Posts, Replies, Media, Likes, Highlights),
+- **Timeline capture** — profiles (Posts, Replies, Media, Reposts, Likes, Highlights),
   Bookmarks (now under the History page) and bookmark folders, the History Likes tab,
   Lists, Search results, Home and other generic timelines.
   Automatic source detection; no mode selector.
+- **Saved profile library** — track an account, capture each timeline separately, see
+  coverage and first-seen posts, and export one deduplicated profile archive.
+- **Recent updates** — revisit a tracked tab from the top and stop after confirmed
+  overlap with previously captured post IDs. Full passes and date searches stay available.
+- **Local thread review** — examine the original link evidence and missing numbered
+  parts. Optionally download a batch for an AI tool, preview its proposals, and choose
+  which groupings to save.
 - **Durable capture** — every batch of posts is written to extension IndexedDB *before* the
   page scrolls again. Runs survive popup closure, service-worker suspension, and tab reloads.
 - **Full state machine** — `idle → running → resting → paused → stopping → completed /
   limited / error`, driven from the toolbar popup, the in-page panel, or the options page.
-- **Human pacing** — center-weighted jittered delays and scroll distances, occasional
+- **Capture pacing** — configurable delays and scroll distances, optional
   reading pauses, rare backtracks and micro-scrolls, scheduled rests with jittered
   thresholds, stall detection with recovery nudges, and reliable bottom-of-timeline
   detection (page must be visible, online, and unchanged before "completed" is declared).
@@ -124,6 +134,57 @@ Then:
   profile to Home), the run **pauses with `source_changed`** rather than mixing sources.
   Returning to the original route allows a resume.
 - Manual pauses do not consume the *max active duration*; scheduled rests do.
+
+## Profile library
+
+Open **Profiles** from the popup and enter an X handle or profile URL. Profiles already
+present in your local archives also appear in the library. You can track or untrack an
+account without removing its saved runs.
+
+1. In **Capture**, start one of Posts, Replies, Media, or Reposts. The extension opens
+   the corresponding X tab in the signed-in browser and starts one run using your saved
+   capture settings, with automatic media ZIPs off for this workflow. Pause or finish
+   the active run before starting the next one.
+2. Read each tab’s latest status and its last observed timeline end. The post count X
+   displays on the account is shown separately when the header exposes it. Use the tab
+   receipts to check coverage. The compiled profile includes authored posts and reposts
+   of other accounts.
+3. Use **Update recent** after a qualifying full pass. It refreshes the tab, starts at
+   the top, and requires ten distinct previously saved owner post IDs plus a known
+   trailing post at least two days older than the previous newest timestamp. Pinned posts
+   do not advance the overlap. If the checkpoint is unavailable, use **Full capture**.
+   The recent stop is saved as `known_overlap` and does not change the last full-pass date.
+4. Open **Browse posts** to search the local text and quotes, filter replies or reposts,
+   or inspect which posts appeared in the Replies timeline.
+5. Use **Search a date range** when the timeline omits an older period. The start date is
+   included and the end date is exclusive. This opens one Latest search for the account.
+   A search end is evidence about the visible results.
+6. **Export JSON + text HTML** combines matching profile and date-search runs by status
+   ID. JSON includes per-post source runs, separate reposts, and thread annotations.
+   HTML is searchable offline without embedded media. The per-run JSON, HTML, and
+   media export options are available in **Archives**.
+
+### Organize threads
+
+Open **Organize threads** in the profile. Candidates distinguish same-author timeline
+stitching, numbered parts, reply links, explicit X links, and status pages visited by expansion.
+A numbered group lists any parts it is missing. To revisit an underlying conversation,
+open its source run and use **Build upon this archive**.
+
+For AI assistance, choose a batch and download the prepared JSON with its instructions.
+Use it in an AI tool of your choice. Preparing and reviewing that file takes place
+locally. Paste the returned JSON, review the archived text behind each ID, and
+select which suggestions to save. Saved groupings are separate from raw post records,
+can be removed individually, and are included in profile exports. Importing an exported
+profile JSON restores its posts, reposts and compatible reviewed groups. Importing a
+backup does not establish a fresh timeline end.
+
+### Coverage and access limits
+
+A stalled feed away from the bottom is recorded as `limited / stalled`. A detected
+access notice pauses the run as `access_blocked`. Return to the ordinary X page and
+explicitly resume after access is available. If image access has not been granted, the
+extension defers the browser permission prompt while a capture tab is active.
 
 ### Background / hidden-tab operation
 
@@ -449,15 +510,15 @@ npm run icons     # regenerate PNG icons from favicon.svg (sharp)
 manifest.json            MV3 manifest (the load-unpacked root)
 assets/icons/            generated SVG mirror + PNG icons
 src/
-  shared/                util, messages, defaults, settings, post-model,
-                         filename, export-json, export-html, media-zip
+  shared/                post and profile models, thread review, export formats,
+                         permissions, settings, messages
   content/               namespace, source-detector, extractor, scraper-controller,
                          thread-controller, overlay(.css)
   background/            service-worker, database, run-service, export-service,
-                         thread-service
+                         thread-service, profile-service
   offscreen/             Blob/export worker (reads IndexedDB, builds downloads)
   popup/                 toolbar popup
-  options/               settings + archive manager
+  options/               profile library, settings, and per-run archives
   vendor/fflate.min.js   vendored ZIP library (MIT — see LICENSES/)
 tests/                   Vitest suites + sanitized DOM fixtures
 scripts/                 check.mjs (static gate), make-icons.mjs
@@ -474,7 +535,16 @@ Extraction selectors live in `src/content/extractor.js`; route logic in
 `tests/fixtures/*.html` to match the new markup, watch which assertions fail, adjust the
 selectors, and re-run `npm test`.
 
-### Manual Chrome checklist
+### Browser acceptance checks
+
+The v1.2 profile workflow was exercised with a test Chromium profile and loopback X
+fixtures. Load the checkout unpacked in a disposable browser profile. Check full
+capture, a recent update, a date search, a blocked-page pause followed by an explicit
+resume, the browse filters, proposal review, and a profile JSON/HTML round trip.
+Reload over a test v1 archive and verify that the source runs still open. Check the
+popup and profile view at desktop width and the layout at 320–390 px.
+
+### Live browser checklist
 
 Automated tests cover pure logic and DOM fixtures; the following remain manual in a real
 browser: load unpacked with no manifest errors (including the `alarms` permission); detect each

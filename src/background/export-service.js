@@ -208,9 +208,30 @@
     pendingDownloads.clear();
   }
 
+  async function exportProfile(handle) {
+    activeExports += 1;
+    try {
+      await ensureOffscreen();
+      const settings = await XA.settings.loadSettings();
+      const response = await sendToOffscreen({
+        type: M().XAR_OFFSCREEN_EXPORT, profileHandle: handle,
+        formats: ['json', 'html'], template: 'x_profile_%handle_%date_%num'
+      }, 120000);
+      if (!response?.ok) throw new Error(response?.error || 'Profile export failed.');
+      const files = [];
+      for (const file of response.files) {
+        files.push((await downloadOne(file, settings.saveAs)).filename);
+      }
+      return { ok: true, files };
+    } finally {
+      activeExports -= 1;
+      if (!activeExports && !pendingDownloads.size) await closeOffscreenSoon();
+    }
+  }
+
   XA.exportService = {
     ensureOffscreen, hasOffscreen, closeOffscreenSoon, hasMediaPermission,
     normalizeFormats, planFormats,
-    exportRun, downloadOne, onDownloadChanged, onSuspendCleanup
+    exportRun, exportProfile, downloadOne, onDownloadChanged, onSuspendCleanup
   };
 })();

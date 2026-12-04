@@ -27,6 +27,7 @@
   const PROFILE_TABS = {
     with_replies: 'Replies',
     media: 'Media',
+    reposts: 'Reposts',
     likes: 'Likes',
     highlights: 'Highlights'
   };
@@ -42,6 +43,27 @@
       supported: false,
       reason: 'This page is not supported for archiving'
     }, fields);
+  }
+
+  function readProfileHeader(doc, handle) {
+    const column = doc.querySelector('[data-testid="primaryColumn"]');
+    if (!column || !handle) return null;
+    const first = (selector) => Array.from(column.querySelectorAll(selector)).find((el) => !el.closest('article'));
+    const read = (element) => XA.util.textOf(element)?.trim() || null;
+    const user = first('[data-testid="UserName"]');
+    const verified = !!read(user)?.split(/\s+/).some((part) => part.toLowerCase() === '@' + handle.toLowerCase());
+    const heading = first('h2');
+    const sticky = heading?.parentElement?.parentElement;
+    const postCountLabel = (sticky && Array.from(sticky.querySelectorAll('span, div'))
+      .filter((element) => !element.closest('article'))
+      .map(read).find((text) => /^[\d,.]+(?:[KM])?\s+posts?$/i.test(text || ''))) || null;
+    const description = verified ? read(first('[data-testid="UserDescription"]')) : null;
+    const joined = verified ? read(first('[data-testid="UserJoinDate"]')) : null;
+    if (!postCountLabel && !description && !joined) return null;
+    return {
+      handle, displayName: verified ? read(heading) : null,
+      description, joined, postCountLabel, observedAt: XA.util.nowIso()
+    };
   }
 
   function detectSource(input) {
@@ -172,5 +194,5 @@
     return makeSource({ sourceUrl });
   }
 
-  XA.sourceDetector = { detectSource, makeSource, PROFILE_TABS, TIMELINE_ROUTES };
+  XA.sourceDetector = { detectSource, makeSource, PROFILE_TABS, TIMELINE_ROUTES, readProfileHeader };
 })();

@@ -3,7 +3,7 @@
   const XA = (globalThis.XArchive = globalThis.XArchive || {});
 
   const DB_NAME = 'x-archive';
-  const DB_VERSION = 1;
+  const DB_VERSION = 2;
 
   let dbPromise = null;
 
@@ -31,6 +31,9 @@
         if (!db.objectStoreNames.contains('exportJobs')) {
           const jobs = db.createObjectStore('exportJobs', { keyPath: 'id' });
           jobs.createIndex('by-run', 'runId', { unique: false });
+        }
+        if (!db.objectStoreNames.contains('profiles')) {
+          db.createObjectStore('profiles', { keyPath: 'key' });
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -189,6 +192,34 @@
   const listExportJobs = (runId) =>
     store('exportJobs', 'readonly', (s) => reqAsPromise(s.index('by-run').getAll(runId)));
 
+  const listProfiles = () => store('profiles', 'readonly', (s) => reqAsPromise(s.getAll()));
+  const getProfile = (key) => store('profiles', 'readonly', (s) => reqAsPromise(s.get(key)));
+
+  async function editProfile(key, edit) {
+    return store('profiles', 'readwrite', async (s) => {
+      const current = await reqAsPromise(s.get(key));
+      const next = edit(current);
+      if (next !== current) await reqAsPromise(s.put(next));
+      return next;
+    });
+  }
+
+  async function readProfileArchive(handle) {
+    const db = await openDB();
+    const tx = db.transaction(['runs', 'posts', 'profiles'], 'readonly');
+    const done = txDone(tx);
+    const [allRuns, profile] = await Promise.all([
+      reqAsPromise(tx.objectStore('runs').getAll()),
+      reqAsPromise(tx.objectStore('profiles').get(handle.toLowerCase()))
+    ]);
+    const runs = allRuns.filter((run) => XA.profileModel.belongsTo(run, handle))
+      .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+    const index = tx.objectStore('posts').index('by-run');
+    const lists = await Promise.all(runs.map((run) => reqAsPromise(index.getAll(run.id))));
+    await done;
+    return { runs, lists, profile };
+  }
+
   async function storageEstimate() {
     try {
       if (navigator.storage && navigator.storage.estimate) {
@@ -209,6 +240,7 @@
     DB_NAME, openDB, createRun, getRun, patchRun, listRuns, findUnfinishedRun,
     deleteRun, upsertPosts, getPosts, countPosts,
     putThreadJob, getThreadJob, listThreadJobs, patchThreadJob,
-    putExportJob, listExportJobs, storageEstimate, resetForTests
+    putExportJob, listExportJobs, listProfiles, getProfile, editProfile, readProfileArchive,
+    storageEstimate, resetForTests
   };
 })();

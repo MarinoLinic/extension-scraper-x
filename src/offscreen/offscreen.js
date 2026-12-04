@@ -2,11 +2,14 @@ import '../shared/util.js';
 import '../shared/messages.js';
 import '../shared/defaults.js';
 import '../shared/post-model.js';
+import '../shared/profile-model.js';
+import '../shared/thread-review.js';
 import '../shared/filename.js';
 import '../shared/export-json.js';
 import '../shared/export-html.js';
 import '../shared/media-zip.js';
 import '../background/database.js';
+import '../background/profile-service.js';
 import '../vendor/fflate.min.js';
 
 const XA = globalThis.XArchive;
@@ -68,9 +71,11 @@ async function fetchMedia(targets, concurrency, retries) {
 }
 
 async function handleExport(msg) {
-  const run = msg.runId ? await XA.db.getRun(msg.runId) : msg.run;
+  const profile = msg.profileHandle ? await XA.profileService.buildExport(msg.profileHandle) : null;
+  const run = profile?.run || (msg.runId ? await XA.db.getRun(msg.runId) : msg.run);
   if (!run) return { ok: false, error: 'run not found in archive storage' };
-  const posts = await XA.db.getPosts(run.id);
+  const posts = profile ? profile.posts : await XA.db.getPosts(run.id);
+  if (profile && !posts.length && !profile.reposts.length) return { ok: false, error: 'Capture posts before exporting this profile.' };
   const files = [];
   let mediaSummary = null;
   const postCount = posts.length;
@@ -81,7 +86,7 @@ async function handleExport(msg) {
       const json = XA.exportJson.serializeJson(run, posts);
       files.push(makeFile(exportFilename(ctx, 'json', msg.snapshot ? '_snapshot' : ''), json, 'application/json'));
     } else if (fmt === 'html') {
-      const html = XA.exportHtml.renderHtmlReport(run, posts, {});
+      const html = XA.exportHtml.renderHtmlReport(run, posts, profile ? { textOnly: true } : {});
       files.push(makeFile(exportFilename(ctx, 'html', msg.snapshot ? '_snapshot' : ''), html, 'text/html'));
     } else if (fmt === 'mediazip') {
       const targets = XA.mediaZip.collectMediaTargets(posts, msg.mediaSettings || {});

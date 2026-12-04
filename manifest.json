@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "X Archive",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "minimum_chrome_version": "116",
   "description": "Archive X timelines to durable local storage; export JSON, HTML reports, and optional media ZIPs. Local-only, no external services.",
   "icons": {
@@ -51,6 +51,7 @@
         "src/shared/util.js",
         "src/shared/messages.js",
         "src/shared/post-model.js",
+        "src/shared/profile-model.js",
         "src/content/source-detector.js",
         "src/content/extractor.js",
         "src/content/overlay.js",

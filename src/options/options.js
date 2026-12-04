@@ -4,6 +4,8 @@ import '../shared/defaults.js';
 import '../shared/settings.js';
 import '../shared/filename.js';
 import '../shared/post-model.js';
+import '../shared/media-consent.js';
+import './profiles.js';
 
 const XA = globalThis.XArchive;
 const M = XA.messages.MSG;
@@ -24,9 +26,9 @@ const FIELD_GROUPS = [
     title: 'Pacing preset',
     fields: [
       { key: 'preset', kind: 'select', label: 'Preset', options: ['gentle', 'balanced', 'brisk', 'fast', 'turbo', 'custom'],
-        desc: 'Gentle is slowest and safest; Brisk and Fast are quicker; Turbo is very aggressive and may miss posts or hit limits. Editing a timing field switches the preset to Custom.' },
+        desc: 'Gentle uses longer pauses. Faster presets can miss posts or run into X limits. Editing a timing field switches the preset to Custom.' },
       { key: 'randomize', kind: 'check', label: 'Randomize delays and scroll distance',
-        desc: 'Adds jitter so scrolling does not look robotic. Off = fixed midpoints.' }
+        desc: 'Vary delays and scroll distances within the chosen ranges, or use fixed midpoint values.' }
     ]
   },
   {
@@ -264,15 +266,12 @@ function showSettingsErrors(errors) {
 
 async function saveSettingsFromForm() {
   const collected = collectForm();
-  let mediaDenied = false;
+  let mediaError = '';
   if (collected.autoMediaZip) {
-    try {
-      const granted = await chrome.permissions.contains({ origins: ['https://pbs.twimg.com/*'] }) ||
-        await chrome.permissions.request({ origins: ['https://pbs.twimg.com/*'] });
-      if (!granted) { collected.autoMediaZip = false; mediaDenied = true; }
-    } catch (_) {
+    const consent = await XA.mediaConsent.request();
+    if (!consent.granted) {
       collected.autoMediaZip = false;
-      mediaDenied = true;
+      mediaError = consent.error;
     }
   }
   const resp = await send({ type: M.SAVE_SETTINGS, settings: collected });
@@ -280,9 +279,7 @@ async function saveSettingsFromForm() {
     currentSettings = resp.settings;
     showSettingsErrors(resp.errors || {});
     fillForm(resp.settings);
-    $('settings-status').textContent = (mediaDenied
-      ? 'Saved — media permission denied, media ZIP stays off'
-      : 'Saved') +
+    $('settings-status').textContent = (mediaError ? 'Saved. ' + mediaError : 'Saved') +
       (resp.errors && Object.keys(resp.errors).length ? ' (see notes on fields)' : '');
   } else {
     $('settings-status').textContent = 'Save failed';
@@ -298,10 +295,15 @@ async function loadSettingsIntoForm() {
 function switchTab(name) {
   $('view-settings').hidden = name !== 'settings';
   $('view-archives').hidden = name !== 'archives';
+  $('view-profiles').hidden = name !== 'profiles';
   for (const a of document.querySelectorAll('nav a')) {
-    a.classList.toggle('active', a.getAttribute('data-tab') === name);
+    const active = a.getAttribute('data-tab') === name;
+    a.classList.toggle('active', active);
+    if (active) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
   }
   if (name === 'archives') loadArchives();
+  if (name === 'profiles') XA.profilesView.open(location.hash.split('/')[1] || null);
 }
 
 async function loadArchives() {
@@ -397,12 +399,15 @@ async function selectRun(runId) {
   mk('Export JSON', () => exportRun(run, ['json']));
   mk('Export HTML', () => exportRun(run, ['html']));
   mk('Export both', () => exportRun(run, ['json', 'html']));
-  mk('Media ZIP', () => exportMedia(run));
+  const mediaStatus = el('p', 'note');
+  mediaStatus.setAttribute('role', 'status');
+  if (!XA.messages.UNFINISHED_STATES.includes(run.state)) mk('Media ZIP', () => exportMedia(run, mediaStatus));
   if (XA.messages.UNFINISHED_STATES.includes(run.state) && run.source && run.source.sourceUrl) {
     mk('Open source to resume', () => chrome.tabs.create({ url: run.source.sourceUrl }));
   }
   mk('Delete', () => deleteRun(run), 'danger');
   detail.appendChild(actions);
+  detail.appendChild(mediaStatus);
 
   detail.appendChild(el('h3', null, 'Build upon this archive'));
   const jobStatus = await send({ type: M.GET_FULFILLMENT_STATUS, runId, refreshCandidates: true });
@@ -603,17 +608,17 @@ async function exportRun(run, formats) {
     : 'Export failed: ' + ((resp && resp.error) || 'unknown error'));
 }
 
-async function exportMedia(run) {
-  const has = await chrome.permissions.contains({ origins: ['https://pbs.twimg.com/*'] });
-  const granted = has || await chrome.permissions.request({ origins: ['https://pbs.twimg.com/*'] });
-  if (!granted) { alert('Media permission denied — the ZIP needs access to pbs.twimg.com images.'); return; }
+async function exportMedia(run, status) {
+  const consent = await XA.mediaConsent.request();
+  if (!consent.granted) { status.textContent = consent.error; return; }
+  status.textContent = 'Preparing media ZIP…';
   const resp = await send({ type: M.EXPORT_RUN, runId: run.id, formats: ['mediazip'], media: true });
   if (resp && resp.ok) {
     const s = resp.mediaSummary;
-    alert('Media ZIP saved' + (s ? ': ' + s.downloaded + '/' + s.total + ' images' +
-      (s.failed ? ' (' + s.failed + ' failed — see media-manifest.json)' : '') : ''));
+    status.textContent = 'Media ZIP saved' + (s ? '. ' + s.downloaded + '/' + s.total + ' images' +
+      (s.failed ? ' (' + s.failed + ' failed, see media-manifest.json)' : '') : '');
   } else {
-    alert('Media ZIP failed: ' + ((resp && resp.error) || 'unknown error'));
+    status.textContent = 'Media ZIP failed. ' + ((resp && resp.error) || 'Unknown error.');
   }
 }
 
@@ -643,13 +648,6 @@ async function importFile(file) {
 }
 
 function wire() {
-  for (const a of document.querySelectorAll('nav a')) {
-    a.addEventListener('click', (ev) => {
-      ev.preventDefault();
-      location.hash = a.getAttribute('data-tab');
-      switchTab(a.getAttribute('data-tab'));
-    });
-  }
   $('settings-save').addEventListener('click', saveSettingsFromForm);
   $('settings-reset').addEventListener('click', async () => {
     fillForm(XA.defaults.DEFAULT_SETTINGS);
@@ -665,15 +663,22 @@ function wire() {
   });
 }
 
+function showRoute() {
+  const hash = location.hash;
+  if (hash.startsWith('#run/')) {
+    switchTab('archives');
+    selectRun(hash.slice(5));
+  } else if (hash === '#archives') {
+    switchTab('archives');
+  } else if (hash === '#settings') {
+    switchTab('settings');
+  } else {
+    switchTab('profiles');
+  }
+}
+
 buildSettingsForm();
 wire();
 loadSettingsIntoForm();
-const hash = location.hash || '#settings';
-if (hash.startsWith('#run/')) {
-  switchTab('archives');
-  selectRun(hash.slice(5));
-} else if (hash === '#archives') {
-  switchTab('archives');
-} else {
-  switchTab('settings');
-}
+window.addEventListener('hashchange', showRoute);
+showRoute();

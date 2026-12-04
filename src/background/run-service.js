@@ -14,6 +14,7 @@
   };
 
   const tabRunMap = new Map();
+  const starting = new Set();
 
   function sendToTab(tabId, msg) {
     return new Promise((resolve, reject) => {
@@ -42,6 +43,19 @@
   function fulfillmentBusy(run) {
     const f = run && run.fulfillment;
     return !!(f && (f.state === 'running' || f.currentJobId));
+  }
+
+  function isProfileCapture(source) {
+    return source?.type === 'profile' || !!source?.profileHandle;
+  }
+
+  async function activeProfile(exceptId, runs) {
+    const active = runs || await XA.db.listRuns({ states: XA.messages.ACTIVE_STATES });
+    for (const run of active) {
+      if (run.id !== exceptId && XA.messages.ACTIVE_STATES.includes(run.state) &&
+          isProfileCapture(run.source) && await tabAlive(run.tabId)) return run;
+    }
+    return null;
   }
 
   async function setBadge(tabId, run, runtime) {
@@ -75,10 +89,17 @@
   }
 
   async function startRun(msg) {
+    const source = msg.source;
+    if (!source?.supported) return { ok: false, error: source?.reason || 'Unsupported page' };
+    const key = isProfileCapture(source) ? 'profile-capture' : source.key;
+    if (starting.has(key)) return { ok: false, error: 'A capture is already starting.' };
+    starting.add(key);
+    try { return await startSource(msg); }
+    finally { starting.delete(key); }
+  }
+
+  async function startSource(msg) {
     const { tabId, source, settings } = msg;
-    if (!source || !source.supported) {
-      return { ok: false, error: (source && source.reason) || 'Unsupported page' };
-    }
     const existing = await XA.db.findUnfinishedRun(source.key);
     if (existing) {
       return {
@@ -88,8 +109,19 @@
         code: 'existing-run'
       };
     }
+    if (isProfileCapture(source)) {
+      const current = await activeProfile();
+      if (current) return { ok: false, error: 'Pause or finish ' + current.source.label + ' before starting another profile.' };
+      if ((await XA.db.listRuns()).some(fulfillmentBusy)) {
+        return { ok: false, error: 'Pause the thread job and let its current page finish first.' };
+      }
+    }
     const { settings: validated, errors, valid } = XA.settings.validateSettings(settings || {});
     if (!valid) return { ok: false, error: 'Invalid settings', errors };
+    const profileUpdate = msg.incremental ? await XA.profileService.updateCheckpoint(source) : null;
+    if (msg.incremental && !profileUpdate) {
+      return { ok: false, error: 'There is no usable update checkpoint for this tab. Choose Full capture.' };
+    }
     const merged = validated;
     const now = XA.util.nowIso();
     const run = {
@@ -106,9 +138,12 @@
       runtime: { activeElapsedMs: 0 },
       tabId
     };
+    if (profileUpdate) run.profileUpdate = profileUpdate;
+    if (msg.fromTop) run.fromTop = true;
     await XA.db.createRun(run);
     try {
-      await sendToTab(tabId, { type: M().XAR_CONTROL, action: 'start', run, settings: merged });
+      const response = await sendToTab(tabId, { type: M().XAR_CONTROL, action: 'start', run, settings: merged });
+      if (response?.ok === false) throw new Error(response.error || 'Capture did not start');
     } catch (e) {
       await XA.db.patchRun(run.id, { state: 'error', stopReason: 'error' });
       return { ok: false, error: 'Content script unreachable: ' + e.message };
@@ -141,22 +176,30 @@
     if (!XA.messages.UNFINISHED_STATES.includes(run.state)) {
       return { ok: false, error: 'run is already finished' };
     }
+    if (isProfileCapture(run.source) && await activeProfile(run.id)) {
+      return { ok: false, error: 'Pause or finish the other profile capture before resuming this one.' };
+    }
     const tabId = msg.tabId != null ? msg.tabId : run.tabId;
     if (run.tabId != null && tabId !== run.tabId) {
       await sendToTab(run.tabId, { type: M().XAR_CONTROL, action: 'pause' }).catch(() => {});
-      await XA.db.patchRun(run.id, { tabId });
       if (tabRunMap.get(run.tabId) === run.id) tabRunMap.delete(run.tabId);
     }
+    const prepared = await XA.db.patchRun(run.id, (current) => XA.messages.UNFINISHED_STATES.includes(current.state)
+      ? { ...current, state: 'running', stopReason: null, tabId } : current);
+    if (!prepared || prepared.state !== 'running') return { ok: false, error: 'This run has already finished' };
     try {
-      await sendToTab(tabId, {
-        type: M().XAR_CONTROL, action: 'resume', run, settings: run.settings
+      const response = await sendToTab(tabId, {
+        type: M().XAR_CONTROL, action: 'resume', run: prepared, settings: prepared.settings
       });
+      if (response?.ok === false) throw new Error(response.error || 'Capture did not resume');
     } catch (e) {
+      await XA.db.patchRun(run.id, (current) => current.tabId === tabId && current.state === 'running'
+        ? { ...current, state: 'paused', stopReason: run.stopReason || null } : current);
       return { ok: false, error: 'Content script unreachable: ' + e.message };
     }
-    await XA.db.patchRun(run.id, { state: 'running', tabId });
-    tabRunMap.set(tabId, run.id);
-    await setBadge(tabId, Object.assign({}, run, { state: 'running' }));
+    const current = await XA.db.getRun(run.id);
+    if (current && XA.messages.UNFINISHED_STATES.includes(current.state)) tabRunMap.set(tabId, run.id);
+    await setBadge(tabId, current);
     return { ok: true };
   }
 
@@ -296,11 +339,17 @@
       : { key: 'unsupported', type: 'unsupported', label: 'Not an X page', handle: null, tab: null, sourceUrl: null, supported: false, reason: 'Open an X timeline to archive' };
     let run = null;
     const mappedRunId = tabRunMap.get(tabId);
-    if (mappedRunId) run = await XA.db.getRun(mappedRunId);
+    const observedRunId = content?.runId || mappedRunId;
+    if (observedRunId) {
+      const observed = await XA.db.getRun(observedRunId);
+      if (observed?.source?.key === source.key && observed.tabId === tabId) run = observed;
+    }
     if (!run && source.supported) {
       run = await XA.db.findUnfinishedRun(source.key);
     }
-    return { ok: true, source, controller: content ? content.controller : null, run, settings: await XA.settings.loadSettings() };
+    const canUpdateProfile = !!(source.supported && XA.profileService && await XA.profileService.updateBaseline(source));
+    return { ok: true, source, controller: content ? content.controller : null, run, canUpdateProfile,
+      settings: await XA.settings.loadSettings() };
   }
 
   async function contentReady(msg, sender) {
@@ -309,6 +358,10 @@
     const run = await XA.db.findUnfinishedRun(source.key);
     const tabId = senderTabId(sender);
     if (!run || run.state === 'error') return { ok: true };
+    if (run.stopReason === 'access_blocked') return { ok: true, runId: run.id, accessPaused: true };
+    if (isProfileCapture(run.source) && await activeProfile(run.id)) {
+      return { ok: true, runId: run.id, profileBusy: true };
+    }
     if (fulfillmentBusy(run)) return { ok: true, fulfillmentActive: true, runId: run.id };
     if (tabId == null) return { ok: true };
     const resumable = ['paused', 'running', 'resting'].includes(run.state);
@@ -335,6 +388,7 @@
 
   XA.runService = {
     BADGE_COLORS, setBadge, clearBadge, sendToTab, tabAlive,
+    activeProfile,
     startRun, pauseRun, resumeRun, stopRun, deleteRun,
     handleUpsert, handleState, contextForTab, contentReady, tabRemoved
   };

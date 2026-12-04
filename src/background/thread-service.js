@@ -768,12 +768,16 @@
       sourceKey: run && run.source && run.source.key,
       sourceType: run && run.source && run.source.type
     }));
+    const saw = !!diag.sawRequestedId && posts.some((post) => post.id === job.statusId);
+    const visited = saw && safeStatusUrl(job.url);
+    if (visited) {
+      for (const post of posts) post.thread_visit_url = visited;
+    }
     if (posts.length) {
       await XA.db.upsertPosts(runId, posts);
       missingQuoteUrlCounts.delete(runId);
     }
     const found = posts.length || diag.postsFound || 0;
-    const saw = !!diag.sawRequestedId && posts.some((post) => post.id === job.statusId);
     const state = diag.cancelled ? 'paused'
       : diag.incompleteCounter ? 'incomplete'
       : saw ? 'done'
@@ -1030,6 +1034,9 @@
         return { ok: false, error: 'Pause or finish the primary archive run before building upon it' };
       }
       const allRuns = await XA.db.listRuns({});
+      if (XA.runService && await XA.runService.activeProfile(runId, allRuns)) {
+        return { ok: false, error: 'Pause or finish the active profile capture before expanding threads.' };
+      }
       const active = allRuns.find((candidate) => candidate.fulfillment && (
         candidate.fulfillment.state === 'running' || !!candidate.fulfillment.currentJobId
       ));

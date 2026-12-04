@@ -124,6 +124,25 @@ describe('run ownership', () => {
 describe('content-ready auto-resume ownership', () => {
   const source = makeRun().source;
 
+  it('keeps an X access pause through reload until an explicit resume', async () => {
+    const run = makeRun({ state: 'paused', stopReason: 'access_blocked' });
+    await db.createRun(run);
+    const response = await rs.contentReady({ source }, sender(10));
+    expect(response).toEqual({ ok: true, runId: run.id, accessPaused: true });
+  });
+
+  it('keeps a second profile paused while a separate profile owns an active tab', async () => {
+    const run = makeRun({ state: 'paused', tabId: 30 });
+    await db.createRun(run);
+    await db.createRun(makeRun({ tabId: 10, source: { ...source, key: 'profile:bob:posts', label: '@bob posts' } }));
+    aliveTabs.add(10);
+    expect(await rs.contentReady({ source }, sender(30))).toMatchObject({ profileBusy: true });
+    const response = await rs.resumeRun({ runId: run.id, tabId: 30 });
+    expect(response.ok).toBe(false);
+    expect(sent).toHaveLength(0);
+    expect((await db.getRun(run.id)).state).toBe('paused');
+  });
+
   it('resumes on the recorded owner tab', async () => {
     const run = makeRun({ state: 'paused', tabId: 10 });
     await db.createRun(run);
@@ -170,6 +189,19 @@ describe('content-ready auto-resume ownership', () => {
     expect(resp.resumeRun && resp.resumeRun.id).toBe(run.id);
     expect(resp.resumeRun.tabId).toBe(20);
     expect((await db.getRun(run.id)).tabId).toBe(20);
+  });
+});
+
+describe('popup run context', () => {
+  it('can export a completed run while the source tab still shows its controller', async () => {
+    const run = makeRun({ state: 'completed', stopReason: 'known_overlap' });
+    await db.createRun(run);
+    globalThis.chrome.tabs.sendMessage = (_tabId, _message, callback) => callback({
+      source: run.source, runId: run.id, controller: { state: 'completed' }
+    });
+    expect(await rs.contextForTab(run.tabId)).toMatchObject({
+      run: { id: run.id, state: 'completed', stopReason: 'known_overlap' }
+    });
   });
 });
 

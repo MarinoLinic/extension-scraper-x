@@ -6,7 +6,7 @@
 
   function buildEnvelope(run, posts) {
     const r = run || {};
-    return {
+    const result = {
       schemaVersion: ARCHIVE_SCHEMA_VERSION,
       archive: {
         id: r.id || null,
@@ -24,6 +24,13 @@
       },
       posts: posts || []
     };
+    if (r.runtime?.profileHeader) result.archive.profileHeader = r.runtime.profileHeader;
+    if (r.profileUpdate) {
+      const { baselineRunId, newest, cutoff, minimum } = r.profileUpdate;
+      result.archive.profileUpdate = { baselineRunId, newest, cutoff, minimum };
+    }
+    if (r.profile) result.profile = r.profile;
+    return result;
   }
 
   function serializeJson(run, posts) {

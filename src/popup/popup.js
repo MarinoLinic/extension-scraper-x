@@ -2,6 +2,7 @@ import '../shared/util.js';
 import '../shared/messages.js';
 import '../shared/defaults.js';
 import '../shared/settings.js';
+import '../shared/media-consent.js';
 
 const XA = globalThis.XArchive;
 const M = XA.messages.MSG;
@@ -11,6 +12,11 @@ const $ = (id) => document.getElementById(id);
 const SOURCE_LABELS = {
   profile: 'Profile', bookmarks: 'Bookmarks', list: 'List', search: 'Search',
   timeline: 'Timeline', status: 'Thread page', unsupported: 'Unsupported'
+};
+const STOP_LABELS = {
+  completed: 'Timeline end observed', known_overlap: 'Known posts reached', access_blocked: 'X access paused',
+  max_posts: 'Post limit reached', max_duration: 'Time limit reached', oldest_date: 'Date limit reached',
+  stalled: 'Feed stalled', source_changed: 'Page changed', manual: 'Stopped', imported: 'Imported'
 };
 
 let ctx = null;
@@ -44,13 +50,14 @@ function render() {
   $('xar-src-icon').className = 'xar-dot ' + (source.supported ? 'ok' : 'bad');
   $('xar-src-kind').textContent = SOURCE_LABELS[source.type] || '';
   $('xar-src-label').textContent = source.label || 'Unsupported page';
-  $('xar-src-sub').textContent = source.supported
-    ? (source.key || '') : (source.reason || '');
+  $('xar-src-sub').textContent = source.supported && source.type !== 'profile' ? source.key || '' : '';
+  $('xar-src-sub').hidden = !$('xar-src-sub').textContent;
   $('xar-unsupported').hidden = source.supported;
   if (!source.supported) $('xar-unsupported').textContent = source.reason || 'This page cannot be archived.';
 
-  const state = (controller && controller.state) || (run && run.state) || 'idle';
+  const state = controller?.state && controller.state !== 'idle' ? controller.state : run?.state || 'idle';
   const badge = $('xar-state');
+  badge.hidden = state === 'idle';
   badge.textContent = state;
   badge.className = 'xar-badge ' + state;
 
@@ -67,20 +74,26 @@ function render() {
   if (restMs) $('xar-rest').textContent = XA.util.formatDuration(restMs);
   $('xar-saved').textContent = run && run.runtime && run.runtime.lastSavedAt
     ? fmtTime(run.runtime.lastSavedAt) : '—';
-  $('xar-stopreason').textContent = (run && run.stopReason) || '—';
+  const reason = controller?.stopReason || run?.stopReason;
+  $('xar-stopreason').textContent = STOP_LABELS[reason] || reason || '—';
   const msg = (controller && controller.message) || '';
   $('xar-msg').hidden = !msg;
   if (msg) $('xar-msg').textContent = msg;
 
-  const canStart = source.supported && (state === 'idle' || !hasRun);
   const active = state === 'running' || state === 'resting';
+  const canStart = source.supported && !active && !(run && XA.messages.UNFINISHED_STATES.includes(run.state));
   $('xar-start').disabled = !canStart;
+  $('xar-start').hidden = !canStart;
+  $('xar-start').textContent = ctx.canUpdateProfile && canStart ? 'Full capture' : 'Start';
+  $('xar-start').classList.toggle('primary', !ctx.canUpdateProfile || !canStart);
+  $('xar-update').hidden = !(ctx.canUpdateProfile && canStart);
   $('xar-pause').disabled = !active;
   $('xar-resume').disabled = !(hasRun && (state === 'paused' || (run && ['paused', 'running', 'resting'].includes(run.state) && !active)));
   $('xar-stop').disabled = !(hasRun && (active || state === 'paused'));
+  for (const id of ['xar-pause', 'xar-resume', 'xar-stop']) $(id).hidden = $(id).disabled;
   $('xar-export').disabled = !hasRun;
-  $('xar-mediazip').hidden = !hasRun;
-  $('xar-mediazip').disabled = !hasRun;
+  $('xar-mediazip').hidden = !hasRun || XA.messages.UNFINISHED_STATES.includes(state);
+  $('xar-mediazip').disabled = $('xar-mediazip').hidden;
 }
 
 let refreshing = false;
@@ -189,18 +202,20 @@ async function saveQuickSettings() {
   next.filenameTemplate = $('xar-q-filename').value;
   next.autoMediaZip = $('xar-q-mediazip').checked;
 
-  let mediaDenied = false;
-  if (next.autoMediaZip && !(await ensureMediaPermission())) {
-    next.autoMediaZip = false;
-    mediaDenied = true;
+  let mediaError = '';
+  if (next.autoMediaZip) {
+    const consent = await XA.mediaConsent.request();
+    if (!consent.granted) {
+      next.autoMediaZip = false;
+      mediaError = consent.error;
+    }
   }
   const resp = await send({ type: M.SAVE_SETTINGS, settings: next });
   if (resp && resp.ok) {
     fillQuickForm(resp.settings);
     const errs = resp.errors && Object.keys(resp.errors).length
       ? ' — ' + Object.values(resp.errors).join('; ') : '';
-    setQuickStatus((mediaDenied
-      ? 'Saved — media permission denied, media ZIP stays off' : 'Saved') + errs);
+    setQuickStatus((mediaError ? 'Saved. ' + mediaError : 'Saved') + errs);
   } else {
     setQuickStatus('Save failed');
   }
@@ -223,25 +238,18 @@ async function resetQuickSettings() {
   setTimeout(() => setQuickStatus(''), 5000);
 }
 
-async function ensureMediaPermission() {
-  try {
-    const has = await chrome.permissions.contains({ origins: ['https://pbs.twimg.com/*'] });
-    if (has) return true;
-    return await chrome.permissions.request({ origins: ['https://pbs.twimg.com/*'] });
-  } catch (_) {
-    return false;
-  }
-}
-
 function wire() {
-  $('xar-start').addEventListener('click', async () => {
+  const start = async (incremental) => {
     if (!ctx || !ctx.source.supported) return;
     setStatus('Starting…');
     const settings = (await send({ type: M.GET_SETTINGS })).settings;
-    const resp = await send({ type: M.START_RUN, tabId, source: ctx.source, settings });
-    setStatus(resp && resp.ok ? 'Run started' : (resp && resp.error) || 'Failed to start');
+    const resp = await send({ type: M.START_RUN, tabId, source: ctx.source, settings, incremental,
+      fromTop: ctx.source.type === 'profile' });
+    setStatus(resp && resp.ok ? (incremental ? 'Recent update started' : 'Run started') : (resp && resp.error) || 'Failed to start');
     await refresh();
-  });
+  };
+  $('xar-start').addEventListener('click', () => start(false).catch((error) => setStatus(error.message)));
+  $('xar-update').addEventListener('click', () => start(true).catch((error) => setStatus(error.message)));
   $('xar-pause').addEventListener('click', async () => {
     if (!ctx.run) return;
     await send({ type: M.PAUSE_RUN, runId: ctx.run.id });
@@ -270,8 +278,9 @@ function wire() {
   $('xar-mediazip').addEventListener('click', async () => {
     if (!ctx.run) return;
     setStatus('Checking media permission…');
-    if (!(await ensureMediaPermission())) {
-      setStatus('Media permission denied — ZIP needs access to pbs.twimg.com images');
+    const consent = await XA.mediaConsent.request();
+    if (!consent.granted) {
+      setStatus(consent.error);
       return;
     }
     setStatus('Building media ZIP…');
@@ -286,9 +295,11 @@ function wire() {
     await refresh();
   });
   $('xar-archives').addEventListener('click', async () => {
-    await send({ type: M.OPEN_ARCHIVE_PAGE, runId: ctx.run ? ctx.run.id : null });
+    await send({ type: M.OPEN_ARCHIVE_PAGE, runId: ctx?.run?.id });
   });
-  $('xar-settings').addEventListener('click', () => chrome.runtime.openOptionsPage());
+  $('xar-profiles').addEventListener('click', () =>
+    send({ type: M.OPEN_ARCHIVE_PAGE, view: 'profiles', handle: ctx?.source?.handle || ctx?.run?.source?.profileHandle }));
+  $('xar-settings').addEventListener('click', () => send({ type: M.OPEN_ARCHIVE_PAGE, view: 'settings' }));
   $('xar-q-save').addEventListener('click', () => { saveQuickSettings().catch(() => setQuickStatus('Save failed')); });
   $('xar-q-reset').addEventListener('click', () => { resetQuickSettings().catch(() => setQuickStatus('Reset failed')); });
 }

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <link rel="stylesheet" href="popup.css">
@@ -38,8 +38,9 @@
   <div class="xar-warning" id="xar-msg" hidden></div>
 </section>
 
-<section class="xar-controls">
+<section class="xar-controls" aria-label="Capture controls">
   <button id="xar-start" class="primary">Start</button>
+  <button id="xar-update" class="primary" hidden>Update recent posts</button>
   <button id="xar-pause">Pause</button>
   <button id="xar-resume">Resume</button>
   <button id="xar-stop">Stop</button>
@@ -48,6 +49,7 @@
 <section class="xar-controls secondary">
   <button id="xar-export">Export</button>
   <button id="xar-mediazip" hidden>Media ZIP</button>
+  <button id="xar-profiles">Profiles</button>
   <button id="xar-archives">Archives &amp; build</button>
   <button id="xar-settings">Settings</button>
 </section>
@@ -77,7 +79,7 @@
   <div class="xar-q-desc">Full settings live on the Settings page.</div>
 </details>
 
-<div class="xar-footer" id="xar-status"></div>
+<div class="xar-footer" id="xar-status" role="status"></div>
 <script type="module" src="popup.js"></script>
 </body>
 </html>

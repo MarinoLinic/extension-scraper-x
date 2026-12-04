@@ -160,6 +160,9 @@
     const banners = [];
     if (post.social_context) banners.push('<span class="xa-banner">' + linkifyText(post.social_context) + '</span>');
     if (post.is_reply && replyTargets) banners.push('<span class="xa-banner">Replying to ' + replyTargets + '</span>');
+    const parentId = XA.util.statusIdFromUrl(post.reply_parent_url);
+    if (parentId) banners.push('<span class="xa-banner"><a href="https://x.com/i/status/' + esc(parentId) +
+      '" target="_blank" rel="noopener noreferrer">Parent post</a></span>');
     if (post.is_thread) {
       const role = post.thread_role && post.thread_role !== 'standalone' ? post.thread_role : 'thread';
       const rootUrl = safeUrl(post.thread_id);
@@ -201,7 +204,8 @@
         [q.quoted_text, q.quoted_author_name, q.quoted_author_handle]),
       post.link_card && post.link_card.title].filter(Boolean).join(' ').toLowerCase();
 
-    return '<article class="xa-card' + (post.is_thread ? ' xa-thread' : '') + '"' +
+    const anchor = /^\d+$/.test(post.id || '') ? ' id="status-' + esc(post.id) + '" tabindex="-1"' : '';
+    return '<article class="xa-card' + (post.is_thread ? ' xa-thread' : '') + '"' + anchor +
       ' data-search="' + esc(searchText) + '"' +
       ' data-author="' + esc((post.handle || '').toLowerCase()) + '"' +
       ' data-ts="' + esc(post.timestamp_iso || '') + '"' +
@@ -223,9 +227,9 @@
 
   function pageWarnings(run, posts) {
     const out = [];
-    if (run && run.state && run.state !== 'completed') {
+    if (run && run.state && !['completed', 'compiled'].includes(run.state)) {
       out.push('Archive state: ' + run.state + (run.stopReason ? ' (' + run.stopReason + ')' : '') + ' — capture may be incomplete.');
-    } else if (run && run.stopReason && run.stopReason !== 'completed' && run.stopReason !== 'manual') {
+    } else if (run && run.stopReason && !['completed', 'manual', 'known_overlap'].includes(run.stopReason)) {
       out.push('Stopped because: ' + run.stopReason + ' — capture may be incomplete.');
     }
     for (const w of (run && run.warnings) || []) out.push(w);
@@ -234,11 +238,52 @@
     return out;
   }
 
+  function stripMedia(post) {
+    const textQuote = (q) => q && ({
+      ...q, quoted_avatar_url: null, quoted_images: [], quoted_videos: [],
+      quote_context: textQuote(q.quote_context)
+    });
+    return {
+      ...post, avatar_url: null, images: [], videos: [], media: [],
+      warnings: (post.warnings || []).filter((warning) => !String(warning).startsWith('metrics-unavailable:')),
+      link_card: post.link_card ? { ...post.link_card, image: null } : null,
+      quote_context: textQuote(post.quote_context)
+    };
+  }
+
+  function profileAppendix(profile, ids) {
+    if (!profile) return '';
+    const groupList = (groups) => '<ol>' + groups.map((group) => {
+      const links = group.ids.filter((id) => ids.has(id)).map((id, index) =>
+        '<a href="#status-' + esc(id) + '">Post ' + (index + 1) + '</a>').join(' · ');
+      const missing = group.parts?.missing.length ? ' · Parts missing: ' + group.parts.missing.join(', ') : '';
+      return '<li>' + esc(group.title || 'Thread ' + group.rootId) + (links ? ' · ' + links : '') + esc(missing) + '</li>';
+    }).join('') + '</ol>';
+    const reviewed = profile.reviewed || [];
+    const candidates = profile.threads || [];
+    const reposts = profile.reposts || [];
+    const detail = (label, content, count) => count
+      ? '<details class="xa-profile-index"><summary>' + esc(label) + ' (' + count + ')</summary>' + content + '</details>' : '';
+    const repostList = '<ol>' + reposts.map((post) => {
+      const url = safeUrl(post.tweet_url);
+      return '<li>' + (url ? '<a href="' + esc(url) + '">Original post</a> · ' : '') +
+        esc(post.handle || '') + '<div>' + linkifyText(post.text || '', post.links || []) + '</div></li>';
+    }).join('') + '</ol>';
+    return detail('Reviewed threads', groupList(reviewed), reviewed.length) +
+      detail('Thread candidates', groupList(candidates), candidates.length) +
+      detail('Reposts of other accounts', repostList, reposts.length);
+  }
+
   const CSS = `
 :root{color-scheme:light dark}
 *{box-sizing:border-box}
 body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;max-width:760px;margin:0 auto;padding:24px;background:#f7f9fa;color:#0f1419}
 h1{font-size:22px;border-bottom:2px solid #e6ecf0;padding-bottom:12px}
+.xa-profile-index{margin:8px 0;padding:8px 12px;border:1px solid #b1bac1;border-radius:8px}
+.xa-profile-index summary{cursor:pointer}
+.xa-profile-index li{margin:5px 0;overflow-wrap:anywhere}
+.xa-card[id]{scroll-margin-top:100px}
+.xa-coverage{padding:10px 12px;border:1px solid #b1bac1;border-radius:8px;margin:12px 0;font-size:13px}
 .xa-meta{font-size:13px;color:#536471;margin-bottom:14px;line-height:1.7}
 .xa-warnbox{background:#fff8e6;border:1px solid #f0d48a;color:#6b5600;border-radius:10px;padding:10px 14px;font-size:13px;margin-bottom:16px}
 .xa-controls{position:sticky;top:0;background:inherit;padding:10px 0;display:flex;flex-wrap:wrap;gap:8px;align-items:center;border-bottom:1px solid #e6ecf0;margin-bottom:14px;z-index:5}
@@ -302,7 +347,7 @@ var sort=document.getElementById('xafsort'),count=document.getElementById('xafco
 function apply(){var needle=(q.value||'').toLowerCase();var shown=0;
 cards.forEach(function(c){var ok=true;
 if(needle&&c.getAttribute('data-search').indexOf(needle)<0)ok=false;
-if(fm.checked&&c.getAttribute('data-media')!=='1')ok=false;
+if(fm&&fm.checked&&c.getAttribute('data-media')!=='1')ok=false;
 if(fr.checked&&c.getAttribute('data-reply')!=='1')ok=false;
 if(fq.checked&&c.getAttribute('data-quote')!=='1')ok=false;
 c.classList.toggle('xa-hidden',!ok);if(ok)shown++;});
@@ -315,6 +360,12 @@ if(mode==='captured'){location.reload();return;}
 cards.forEach(function(c){parent.appendChild(c);});}
 [q,fm,fr,fq].forEach(function(el){el&&el.addEventListener('input',apply);el&&el.addEventListener('change',apply);});
 sort&&sort.addEventListener('change',resort);
+document.addEventListener('click',function(e){
+var link=e.target.closest?.('a[href^="#status-"]');if(!link)return;
+var card=document.getElementById(link.getAttribute('href').slice(1));if(!card)return;
+if(card.classList.contains('xa-hidden')){q.value='';[fm,fr,fq].forEach(function(input){if(input)input.checked=false;});apply();}
+card.focus({preventScroll:true});
+});
 document.addEventListener('error',function(e){var t=e.target;
 if(t&&t.tagName==='IMG'&&t.getAttribute('data-remote')){t.src=t.getAttribute('data-remote');t.removeAttribute('data-remote');}},true);
 apply();})();`;
@@ -323,17 +374,17 @@ apply();})();`;
     const o = opts || {};
     const mediaMap = o.mediaMap || null;
     const offline = !!o.offline;
-    const list = (posts || []).slice();
+    const list = o.textOnly ? (posts || []).map(stripMedia) : (posts || []).slice();
     const src = (run && run.source) || {};
     const title = o.title || ((src.label || src.type || 'X') + ' archive');
     const warnings = pageWarnings(run, list);
     const stats = (run && run.stats) || {};
     const meta = [];
     if (src.sourceUrl) meta.push('Source: ' + src.sourceUrl);
-    if (run && run.createdAt) meta.push('Started: ' + run.createdAt);
+    if (run && run.createdAt) meta.push((run.profile ? 'Exported: ' : 'Started: ') + run.createdAt);
     if (run && run.completedAt) meta.push('Completed: ' + run.completedAt);
     if (run && run.stopReason) meta.push('Stop reason: ' + run.stopReason);
-    if (stats.posts != null) meta.push('Unique posts: ' + stats.posts);
+    if (stats.posts != null && !run.profile) meta.push('Unique posts: ' + stats.posts);
     const fulfillment = run && run.fulfillment;
     if (fulfillment) {
       meta.push('Build upon: ' + (fulfillment.done || 0) + ' done, ' +
@@ -347,12 +398,14 @@ apply();})();`;
       '<h1>' + linkifyText(title) + ' (' + list.length + ' posts)</h1>\n' +
       '<div class="xa-meta">' + meta.map((line) => linkifyText(line)).join('<br>') + '</div>\n';
     if (warnings.length) {
-      html += '<div class="xa-warnbox"><strong>Completeness notes</strong><br>' +
+      html += (run?.profile ? '<div class="xa-coverage"><strong>Capture coverage</strong><br>' :
+        '<div class="xa-warnbox"><strong>Completeness notes</strong><br>') +
         warnings.map((w) => linkifyText(w)).join('<br>') + '</div>\n';
     }
+    html += profileAppendix(run?.profile, new Set(list.map(({ id }) => id)));
     html += '<div class="xa-controls">' +
       '<input type="search" id="xaq" placeholder="Search text, author, cards…" aria-label="Search posts">' +
-      '<label><input type="checkbox" id="xafmedia"> media</label>' +
+      (o.textOnly ? '' : '<label><input type="checkbox" id="xafmedia"> media</label>') +
       '<label><input type="checkbox" id="xafreply"> replies</label>' +
       '<label><input type="checkbox" id="xafquote"> quotes</label>' +
       '<select id="xafsort" aria-label="Sort order">' +
