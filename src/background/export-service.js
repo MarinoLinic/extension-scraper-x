@@ -215,7 +215,7 @@
       const settings = await XA.settings.loadSettings();
       const response = await sendToOffscreen({
         type: M().XAR_OFFSCREEN_EXPORT, profileHandle: handle,
-        formats: ['json', 'html'], template: 'x_profile_%handle_%date_%num'
+        formats: ['json', 'html'], template: 'x_profile_%handle_archive_%date_%num'
       }, 120000);
       if (!response?.ok) throw new Error(response?.error || 'Profile export failed.');
       const files = [];

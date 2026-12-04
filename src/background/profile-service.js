@@ -145,6 +145,11 @@
         if (context?.source?.supported && context.source.key === key && latestSearch &&
             (!previousDocument || context.documentToken !== previousDocument)) {
           const settings = { ...await XA.settings.loadSettings(), autoMediaZip: false };
+          if (settings.filenameTemplate === XA.defaults.DEFAULT_SETTINGS.filenameTemplate) {
+            settings.filenameTemplate = profileHandle
+              ? 'x_search_' + profileHandle + '_' + from + '_' + before + '_%num'
+              : 'x_profile_%handle_%tab_%datetime_%num';
+          }
           const source = profileHandle ? { ...context.source, profileHandle, from, before } : context.source;
           return await XA.runService.startRun({ tabId, source, settings, incremental, fromTop: true });
         }
