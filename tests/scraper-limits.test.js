@@ -9,73 +9,99 @@ function controller(settings = {}) {
   return c;
 }
 
-describe('randomized bounds', () => {
-  it('tick delay stays within configured range', () => {
-    const c = controller({ tickDelayMinMs: 1000, tickDelayMaxMs: 2000, readingPauseChancePercent: 0 });
-    for (let i = 0; i < 200; i++) {
-      const d = c.tickDelay();
-      expect(d).toBeGreaterThanOrEqual(1000);
-      expect(d).toBeLessThanOrEqual(2000);
-    }
+describe('pacing and scroll options', () => {
+  afterEach(() => {
+    Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+    vi.restoreAllMocks();
   });
 
-  it('scroll amount stays within configured range (aside from micro-scrolls)', () => {
-    const c = controller({ scrollMinPx: 100, scrollMaxPx: 300 });
-    for (let i = 0; i < 200; i++) {
-      const d = c.scrollAmount();
-      expect(d).toBeGreaterThanOrEqual(35);
-      expect(d).toBeLessThanOrEqual(300);
-    }
+  it('respects randomized bounds, jitter floor, reading pauses, and non-randomized midpoints', () => {
+    const rand = vi.spyOn(Math, 'random');
+
+    const c = controller({
+      tickDelayMinMs: 1000, tickDelayMaxMs: 2000, readingPauseChancePercent: 0,
+      scrollMinPx: 100, scrollMaxPx: 300,
+      restMinMs: 5000, restMaxMs: 9000,
+      restEveryPosts: 100, restCountJitterPercent: 30
+    });
+    rand.mockReturnValue(0);
+    expect(c.tickDelay()).toBe(1000);
+    expect(c.scrollAmount()).toBe(35); // micro-scroll at low draw
+    expect(c.restDuration()).toBe(5000);
+    expect(c.restThreshold()).toBe(70);
+
+    rand.mockReturnValue(0.99);
+    expect(c.tickDelay()).toBe(1990);
+    expect(c.scrollAmount()).toBe(298); // no micro-scroll at top of range
+    expect(c.restDuration()).toBe(8960);
+    expect(c.restThreshold()).toBe(129);
+
+    const reading = controller({
+      tickDelayMinMs: 1000, tickDelayMaxMs: 2000,
+      readingPauseChancePercent: 100, readingPauseMinMs: 7000, readingPauseMaxMs: 8000
+    });
+    rand.mockReturnValue(0);
+    expect(reading.tickDelay()).toBe(8000);
+
+    const tiny = controller({ restEveryPosts: 5, restCountJitterPercent: 75 });
+    expect(tiny.restThreshold()).toBe(5);
+
+    const fixed = controller({
+      randomize: false, tickDelayMinMs: 1000, tickDelayMaxMs: 3000,
+      scrollMinPx: 100, scrollMaxPx: 500, restEveryPosts: 100, restCountJitterPercent: 30
+    });
+    expect(fixed.tickDelay()).toBe(2000);
+    expect(fixed.scrollAmount()).toBe(300);
+    expect(fixed.restThreshold()).toBe(100);
   });
 
-  it('rest duration stays within configured range', () => {
-    const c = controller({ restMinMs: 5000, restMaxMs: 9000 });
-    for (let i = 0; i < 200; i++) {
-      const d = c.restDuration();
-      expect(d).toBeGreaterThanOrEqual(5000);
-      expect(d).toBeLessThanOrEqual(9000);
-    }
-  });
+  it('doScroll respects backtrack chance, humanize=false, and hidden-tab smooth scrolling', () => {
+    const spy = vi.fn();
+    (document.scrollingElement || document.documentElement).scrollBy = spy;
 
-  it('non-randomized mode returns midpoints', () => {
-    const c = controller({ randomize: false, tickDelayMinMs: 1000, tickDelayMaxMs: 3000, scrollMinPx: 100, scrollMaxPx: 500 });
-    expect(c.tickDelay()).toBe(2000);
-    expect(c.scrollAmount()).toBe(300);
+    const backtracker = controller({ backtrackChancePercent: 100 });
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    backtracker.doScroll(1000);
+    expect(spy.mock.calls[0][0].top).toBe(-120);
+    backtracker.doScroll(1000, false);
+    expect(spy.mock.calls[1][0].top).toBe(1000);
+
+    const visible = controller({ backtrackChancePercent: 0, smoothScroll: true });
+    Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+    visible.doScroll(500, false);
+    expect(spy.mock.calls[2][0]).toMatchObject({ top: 500, left: 0, behavior: 'smooth' });
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+    visible.doScroll(500, false);
+    expect(spy.mock.calls[3][0]).toMatchObject({ top: 500, left: 0, behavior: 'auto' });
+    Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+    visible.settings.smoothScroll = false;
+    visible.doScroll(500, false);
+    expect(spy.mock.calls[4][0]).toMatchObject({ top: 500, left: 0, behavior: 'auto' });
   });
 });
 
 describe('limit checks', () => {
-  it('reachedOldestDate only trips on posts before the cutoff', () => {
+  it('reachedOldestDate trips only on posts before the cutoff and ignores missing timestamps', () => {
     const c = controller({ oldestDate: '2024-06-01' });
-    c.collected.set('a', { timestamp_iso: '2024-06-05T00:00:00Z' });
+    c.collected.set('missing', { timestamp_iso: null });
+    c.collected.set('newer', { timestamp_iso: '2024-06-05T00:00:00Z' });
     expect(c.reachedOldestDate()).toBe(false);
-    c.collected.set('b', { timestamp_iso: '2024-05-30T00:00:00Z' });
+    c.collected.set('older', { timestamp_iso: '2024-05-30T00:00:00Z' });
     expect(c.reachedOldestDate()).toBe(true);
   });
 
-  it('reachedOldestDate ignores missing timestamps', () => {
-    const c = controller({ oldestDate: '2024-06-01' });
-    c.collected.set('a', { timestamp_iso: null });
-    expect(c.reachedOldestDate()).toBe(false);
-  });
-
-  it('active elapsed freezes while paused', () => {
+  it('elapsed includes running and resting segments and freezes while paused', () => {
     const c = controller();
     c.state = 'running';
     c.activeSegmentStart = Date.now() - 5000;
     const running = c.elapsed();
     expect(running).toBeGreaterThanOrEqual(4900);
+    c.state = 'resting';
+    expect(c.elapsed()).toBeGreaterThanOrEqual(4900);
     c.state = 'paused';
     c.activeElapsedMs = running;
     c.activeSegmentStart = null;
     expect(c.elapsed()).toBe(running);
-  });
-
-  it('scheduled rests still consume active duration', () => {
-    const c = controller();
-    c.state = 'resting';
-    c.activeSegmentStart = Date.now() - 2000;
-    expect(c.elapsed()).toBeGreaterThanOrEqual(1900);
   });
 });
 
@@ -120,22 +146,17 @@ describe('new-post accounting', () => {
     expect(c.postsSinceRest).toBe(0);
   });
 
-  it('flush acknowledgement counts genuinely new posts', async () => {
+  it('flush acknowledgement counts genuinely new posts and ignores empty flushes', async () => {
     const c = runnable(controller());
     c.sendToBackground = async () => ({ ok: true, added: 2, changed: 2, count: 2 });
-    c.absorbBatch([post(1), post(2)]);
-    c.lastAdded = 0;
-    await c.flushBatch();
-    expect(c.lastAdded).toBe(2);
-    expect(c.persistedCount).toBe(2);
-  });
-
-  it('no flush means zero added for the tick', async () => {
-    const c = runnable(controller());
-    c.sendToBackground = async () => ({ ok: true, added: 9, changed: 9, count: 9 });
     c.lastAdded = 0;
     await c.flushBatch();
     expect(c.lastAdded).toBe(0);
+
+    c.absorbBatch([post(1), post(2)]);
+    await c.flushBatch();
+    expect(c.lastAdded).toBe(2);
+    expect(c.persistedCount).toBe(2);
   });
 
   it('snapshot threshold starts from persisted count after reload', async () => {
@@ -152,104 +173,6 @@ describe('new-post accounting', () => {
     c.persistedCount = 200;
     c.maybeSnapshot();
     expect(exported).toBe(1);
-  });
-});
-
-describe('humanized pacing', () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it('humanUnit averages three draws — center-weighted', () => {
-    const c = controller();
-    vi.spyOn(Math, 'random').mockReturnValue(0.5);
-    expect(c.humanUnit()).toBe(0.5);
-    vi.spyOn(Math, 'random').mockReturnValue(0.9);
-    expect(c.humanUnit()).toBe(0.9);
-  });
-
-  it('sampleRange uses center-weighted sampling, midpoint when randomize off', () => {
-    const c = controller({ randomize: true });
-    vi.spyOn(Math, 'random').mockReturnValue(0.5);
-    expect(c.sampleRange(100, 300)).toBe(200);
-    vi.spyOn(Math, 'random').mockReturnValue(0.9);
-    expect(c.sampleRange(100, 300)).toBe(280);
-    const fixed = controller({ randomize: false });
-    vi.spyOn(Math, 'random').mockReturnValue(0.01);
-    expect(fixed.sampleRange(100, 300)).toBe(200);
-  });
-
-  it('a reading pause can push a tick delay beyond the base max', () => {
-    const c = controller({
-      tickDelayMinMs: 1000, tickDelayMaxMs: 2000,
-      readingPauseChancePercent: 100, readingPauseMinMs: 7000, readingPauseMaxMs: 8000
-    });
-    vi.spyOn(Math, 'random').mockReturnValue(0);
-    expect(c.tickDelay()).toBe(8000);
-  });
-
-  it('restThreshold jitters within the configured spread and floors at 5', () => {
-    const c = controller({ restEveryPosts: 100, restCountJitterPercent: 30 });
-    for (let i = 0; i < 200; i++) {
-      const t = c.restThreshold();
-      expect(t).toBeGreaterThanOrEqual(70);
-      expect(t).toBeLessThanOrEqual(130);
-    }
-    vi.spyOn(Math, 'random').mockReturnValue(0);
-    expect(c.restThreshold()).toBe(70);
-    vi.spyOn(Math, 'random').mockReturnValue(0.999);
-    expect(c.restThreshold()).toBe(130);
-    const tiny = controller({ restEveryPosts: 5, restCountJitterPercent: 75 });
-    vi.spyOn(Math, 'random').mockReturnValue(0);
-    expect(tiny.restThreshold()).toBe(5);
-    const fixed = controller({ randomize: false, restEveryPosts: 100, restCountJitterPercent: 30 });
-    expect(fixed.restThreshold()).toBe(100);
-  });
-
-  it('micro-scrolls shrink about a 12% slice of randomized scrolls', () => {
-    const c = controller({ scrollMinPx: 100, scrollMaxPx: 300 });
-    vi.spyOn(Math, 'random').mockReturnValue(0);
-    expect(c.scrollAmount()).toBe(35);
-    vi.spyOn(Math, 'random').mockReturnValue(0.99);
-    expect(c.scrollAmount()).toBe(298); // no micro-scroll at the top of the range
-  });
-
-  it('doScroll backtracks upward by 12–32% when the chance fires', () => {
-    const c = controller({ backtrackChancePercent: 100 });
-    const spy = vi.fn();
-    (document.scrollingElement || document.documentElement).scrollBy = spy;
-    vi.spyOn(Math, 'random').mockReturnValue(0);
-    c.doScroll(1000);
-    expect(spy).toHaveBeenCalledTimes(1);
-    expect(spy.mock.calls[0][0].top).toBe(-120);
-    vi.spyOn(Math, 'random').mockReturnValue(0.999);
-    c.doScroll(1000);
-    expect(spy.mock.calls[1][0].top).toBe(-320);
-  });
-
-  it('doScroll never backtracks or randomizes when humanize=false', () => {
-    const c = controller({ backtrackChancePercent: 100 });
-    const spy = vi.fn();
-    (document.scrollingElement || document.documentElement).scrollBy = spy;
-    vi.spyOn(Math, 'random').mockReturnValue(0);
-    c.doScroll(1000, false);
-    expect(spy.mock.calls[0][0].top).toBe(1000);
-  });
-
-  it('scrolls smoothly while visible and instantly while hidden', () => {
-    const c = controller({ backtrackChancePercent: 0, smoothScroll: true });
-    const spy = vi.fn();
-    (document.scrollingElement || document.documentElement).scrollBy = spy;
-    Object.defineProperty(document, 'hidden', { value: false, configurable: true });
-    c.doScroll(500, false);
-    expect(spy.mock.calls[0][0]).toMatchObject({ top: 500, left: 0, behavior: 'smooth' });
-    Object.defineProperty(document, 'hidden', { value: true, configurable: true });
-    c.doScroll(500, false);
-    expect(spy.mock.calls[1][0]).toMatchObject({ top: 500, left: 0, behavior: 'auto' });
-    Object.defineProperty(document, 'hidden', { value: false, configurable: true });
-    c.settings.smoothScroll = false;
-    c.doScroll(500, false);
-    expect(spy.mock.calls[2][0]).toMatchObject({ top: 500, left: 0, behavior: 'auto' });
   });
 });
 

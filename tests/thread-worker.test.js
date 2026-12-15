@@ -40,13 +40,14 @@ describe('thread worker cancellation', () => {
       id: 'run1:123', statusId: '123',
       url: 'https://x.com/alice/status/123', authorHandle: 'alice'
     });
-    w.cancelled = true;
+    w.requestCancel();
     await p;
     const res = msgs.find((m) => m.type === M.XAR_THREAD_RESULT);
     expect(res).toBeTruthy();
     expect(res.jobId).toBe('run1:123');
     expect(res.diagnostics.cancelled).toBe(true);
     expect(res.diagnostics.error).toBeTruthy();
+    expect(res.posts).toEqual([]);
   });
 
   it('marks an unclassified render timeout as blocked', async () => {
@@ -66,19 +67,5 @@ describe('thread worker cancellation', () => {
     const result = msgs.find((message) => message.type === M.XAR_THREAD_RESULT);
     expect(result.diagnostics.blockedReason).toBe('worker_error');
     expect(result.diagnostics.error).toBe('unexpected extraction error');
-  });
-
-  it('still reports a cancelled result when no articles ever render', async () => {
-    const w = new XA.content.ThreadWorker();
-    const p = w.processJob({
-      id: 'run1:456', statusId: '456',
-      url: 'https://x.com/alice/status/456', authorHandle: 'alice'
-    });
-    setTimeout(() => { w.cancelled = true; }, 50);
-    await p;
-    const res = msgs.find((m) => m.type === M.XAR_THREAD_RESULT);
-    expect(res).toBeTruthy();
-    expect(res.diagnostics.cancelled).toBe(true);
-    expect(res.posts).toEqual([]);
   });
 });

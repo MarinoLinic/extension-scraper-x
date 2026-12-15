@@ -12,42 +12,29 @@ describe('export format normalization', () => {
     expect(normalizeFormats(null)).toEqual([]);
   });
 
-  it('appends mediazip to requested formats when permission exists', () => {
-    const plan = planFormats(['json', 'html'], true, true);
-    expect(plan.error).toBeUndefined();
-    expect(plan.mediaWarning).toBeNull();
-    expect(plan.formats).toEqual(['json', 'html', 'mediazip']);
+  it('plans mediazip when permitted and leaves non-media requests untouched', () => {
+    expect(planFormats(['json', 'html'], true, true)).toEqual({
+      formats: ['json', 'html', 'mediazip'],
+      mediaWarning: null
+    });
+    expect(planFormats(['mediazip'], true, true).formats).toEqual(['mediazip']);
+    expect(planFormats(['json'], false, false)).toEqual({
+      formats: ['json'],
+      mediaWarning: null
+    });
   });
 
-  it('keeps manual mediazip requests ZIP-only', () => {
-    const plan = planFormats(['mediazip'], true, true);
-    expect(plan.formats).toEqual(['mediazip']);
-  });
-
-  it('warns but keeps regular formats when media permission is missing', () => {
-    const plan = planFormats(['json', 'html'], true, false);
-    expect(plan.error).toBeUndefined();
-    expect(plan.formats).toEqual(['json', 'html']);
-    expect(plan.mediaWarning).toBe('media-permission-required');
-  });
-
-  it('drops a requested mediazip without permission but keeps other formats', () => {
-    const plan = planFormats(['mediazip', 'json'], true, false);
-    expect(plan.formats).toEqual(['json']);
-    expect(plan.mediaWarning).toBe('media-permission-required');
-  });
-
-  it('fails when mediazip is the only requested output without permission', () => {
-    const plan = planFormats(['mediazip'], true, false);
-    expect(plan.error).toBe('media-permission-required');
-    const empty = planFormats([], true, false);
-    expect(empty.error).toBe('media-permission-required');
-  });
-
-  it('leaves non-media requests untouched', () => {
-    const plan = planFormats(['json'], false, false);
-    expect(plan.formats).toEqual(['json']);
-    expect(plan.mediaWarning).toBeNull();
+  it('warns or fails when media permission is missing', () => {
+    expect(planFormats(['json', 'html'], true, false)).toEqual({
+      formats: ['json', 'html'],
+      mediaWarning: 'media-permission-required'
+    });
+    expect(planFormats(['mediazip', 'json'], true, false)).toEqual({
+      formats: ['json'],
+      mediaWarning: 'media-permission-required'
+    });
+    expect(planFormats(['mediazip'], true, false).error).toBe('media-permission-required');
+    expect(planFormats([], true, false).error).toBe('media-permission-required');
   });
 });
 

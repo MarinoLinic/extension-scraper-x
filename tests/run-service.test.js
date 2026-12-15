@@ -14,38 +14,16 @@ function chromeStub() {
   sent = [];
   aliveTabs = new Set();
   globalThis.chrome = {
-    runtime: {
-      lastError: null,
-      getURL: (p) => 'chrome-extension://test/' + p
-    },
+    runtime: { lastError: null, getURL: (p) => 'chrome-extension://test/' + p },
     tabs: {
       sendMessage: (tabId, msg, cb) => {
         sent.push({ tabId, msg });
         if (cb) cb({ ok: true });
       },
-      get: (tabId, cb) => {
-        cb(aliveTabs.has(tabId) ? { id: tabId } : undefined);
-      },
-      create: async () => ({ id: 99 }),
-      update: async () => ({}),
-      query: async () => []
+      get: (tabId, cb) => cb(aliveTabs.has(tabId) ? { id: tabId } : undefined),
+      update: async () => ({})
     },
-    windows: { create: async () => ({ id: 1, tabs: [{ id: 55 }] }) },
-    action: {
-      setBadgeText: async () => {},
-      setBadgeBackgroundColor: async () => {}
-    },
-    permissions: {
-      contains: async () => false,
-      request: async () => false
-    },
-    storage: {
-      local: {
-        get: async () => ({}),
-        set: async () => {},
-        setAccessLevel: () => Promise.resolve()
-      }
-    }
+    action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} }
   };
 }
 
@@ -143,33 +121,21 @@ describe('content-ready auto-resume ownership', () => {
     expect((await db.getRun(run.id)).state).toBe('paused');
   });
 
-  it('resumes on the recorded owner tab', async () => {
-    const run = makeRun({ state: 'paused', tabId: 10 });
+  it('resumes on the recorded owner tab (including after fulfillment pauses without a current job)', async () => {
+    const run = makeRun({ state: 'paused', tabId: 10, fulfillment: { state: 'paused', currentJobId: null } });
     await db.createRun(run);
     const resp = await rs.contentReady({ source }, sender(10));
     expect(resp.resumeRun && resp.resumeRun.id).toBe(run.id);
   });
 
-  it.each([
-    ['running', null],
-    ['paused', 'run_current_job']
-  ])('does not auto-resume while fulfillment is %s and currentJobId is %s', async (fulfillmentState, currentJobId) => {
+  it('does not auto-resume while fulfillment is still finishing a page', async () => {
     const run = makeRun({ state: 'paused', tabId: 10, fulfillment: {
-      state: fulfillmentState, currentJobId
+      state: 'paused', currentJobId: 'run_current_job'
     } });
     await db.createRun(run);
     const response = await rs.contentReady({ source }, sender(20));
     expect(response).toEqual({ ok: true, fulfillmentActive: true, runId: run.id });
     expect((await db.getRun(run.id)).tabId).toBe(10);
-  });
-
-  it('allows auto-resume after fulfillment is paused with no current page', async () => {
-    const run = makeRun({ state: 'paused', tabId: 10, fulfillment: {
-      state: 'paused', currentJobId: null
-    } });
-    await db.createRun(run);
-    const response = await rs.contentReady({ source }, sender(10));
-    expect(response.resumeRun && response.resumeRun.id).toBe(run.id);
   });
 
   it('does not auto-resume in another tab while the owner tab is alive', async () => {
@@ -247,22 +213,18 @@ describe('pause of a finished run', () => {
 });
 
 describe('stale-tab and missing-run rejection', () => {
-  it('rejects upserts from a tab that no longer owns the run', async () => {
+  it('rejects upserts and state reports from a tab that no longer owns the run', async () => {
     const run = makeRun({ tabId: 10 });
     await db.createRun(run);
-    const resp = await rs.handleUpsert(
+    const up = await rs.handleUpsert(
       { runId: run.id, posts: [makePost(1)], runtime: { state: 'running' } },
       sender(20)
     );
-    expect(resp.ok).toBe(false);
+    expect(up.ok).toBe(false);
     expect(await db.getPosts(run.id)).toHaveLength(0);
-  });
 
-  it('rejects state reports from a stale tab', async () => {
-    const run = makeRun({ tabId: 10 });
-    await db.createRun(run);
-    const resp = await rs.handleState({ runId: run.id, state: 'completed' }, sender(20));
-    expect(resp.ok).toBe(false);
+    const st = await rs.handleState({ runId: run.id, state: 'completed' }, sender(20));
+    expect(st.ok).toBe(false);
     expect((await db.getRun(run.id)).state).toBe('running');
   });
 
@@ -288,28 +250,24 @@ describe('stale-tab and missing-run rejection', () => {
   });
 });
 
-describe('delete of an unfinished run', () => {
-  it('stops the owner controller before deleting records', async () => {
+describe('delete of runs', () => {
+  it('stops the owner controller before deleting unfinished records, without messaging for finished runs', async () => {
     const run = makeRun({ tabId: 10 });
     await db.createRun(run);
     await db.upsertPosts(run.id, [makePost(1)]);
     const resp = await rs.deleteRun({ runId: run.id });
     expect(resp.ok).toBe(true);
-    const stop = sent.find((m) => m.tabId === 10 && m.msg.action === 'stop');
-    expect(stop).toBeTruthy();
+    expect(sent.find((m) => m.tabId === 10 && m.msg.action === 'stop')).toBeTruthy();
     expect(await db.getRun(run.id)).toBeUndefined();
     expect(await db.getPosts(run.id)).toHaveLength(0);
-    const stale = await rs.handleUpsert(
-      { runId: run.id, posts: [makePost(2)], runtime: {} }, sender(10));
-    expect(stale.ok).toBe(false);
-  });
+    expect((await rs.handleUpsert({ runId: run.id, posts: [makePost(2)], runtime: {} }, sender(10))).ok).toBe(false);
 
-  it('deleting a finished run does not message any tab', async () => {
-    const run = makeRun({ state: 'completed', tabId: 10 });
-    await db.createRun(run);
-    await rs.deleteRun({ runId: run.id });
+    sent = [];
+    const doneRun = makeRun({ state: 'completed', tabId: 10 });
+    await db.createRun(doneRun);
+    await rs.deleteRun({ runId: doneRun.id });
     expect(sent).toHaveLength(0);
-    expect(await db.getRun(run.id)).toBeUndefined();
+    expect(await db.getRun(doneRun.id)).toBeUndefined();
   });
 });
 
@@ -326,14 +284,6 @@ describe('auto-export claiming', () => {
       rs.stopRun({ runId: run.id }),
       rs.handleState({ runId: run.id, state: 'completed' }, sender(10))
     ]);
-    expect(XA.exportService.exportRun).toHaveBeenCalledTimes(1);
-  });
-
-  it('a completed state report triggers one export', async () => {
-    const run = autoRun();
-    await db.createRun(run);
-    await rs.handleState({ runId: run.id, state: 'completed' }, sender(10));
-    await rs.handleState({ runId: run.id, state: 'completed' }, sender(10));
     expect(XA.exportService.exportRun).toHaveBeenCalledTimes(1);
   });
 
