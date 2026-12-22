@@ -5,6 +5,8 @@ import '../shared/settings.js';
 import '../shared/filename.js';
 import '../shared/post-model.js';
 import '../shared/media-consent.js';
+import '../shared/export-json.js';
+import '../background/database.js';
 import './profiles.js';
 
 const XA = globalThis.XArchive;
@@ -396,18 +398,57 @@ async function selectRun(runId) {
     actions.appendChild(b);
     return b;
   };
-  mk('Export JSON', () => exportRun(run, ['json']));
-  mk('Export HTML', () => exportRun(run, ['html']));
-  mk('Export both', () => exportRun(run, ['json', 'html']));
   const mediaStatus = el('p', 'note');
   mediaStatus.setAttribute('role', 'status');
-  if (!XA.messages.UNFINISHED_STATES.includes(run.state)) mk('Media ZIP', () => exportMedia(run, mediaStatus));
+  let request = 0;
+  const show = (message, failed = false) => {
+    mediaStatus.textContent = message;
+    mediaStatus.classList.toggle('warn', failed);
+  };
+  const follow = (query, token) => XA.messages.watchExport(query, show,
+    () => token === request && mediaStatus.isConnected).catch((error) => show(error.message, true));
+  const download = async (formats) => {
+    const token = ++request;
+    try {
+      show('Preparing download…');
+      if (formats.includes('mediazip')) {
+        const consent = await XA.mediaConsent.request();
+        if (!consent.granted) throw new Error(consent.error);
+      }
+      const result = await send({ type: M.EXPORT_RUN, runId, formats });
+      if (!result?.ok) throw new Error(result?.error || 'Download did not start.');
+      await follow({ jobId: result.jobId }, token);
+    } catch (error) {
+      show(error.message + ' Use Save JSON directly for a backup.', true);
+    }
+  };
+  mk('Export JSON', () => download(['json']));
+  mk('Export HTML', () => download(['html']));
+  mk('Export both', () => download(['json', 'html']));
+  mk('Media ZIP', () => download(['mediazip']));
+  mk('Save JSON directly', async () => {
+    ++request;
+    try {
+      show('Reading saved posts…');
+      const saved = await XA.db.getRun(runId);
+      const posts = await XA.db.getPosts(runId);
+      if (!saved || !posts.length) throw new Error('No saved posts found.');
+      saved.stats = { ...saved.stats, posts: posts.length };
+      const a = el('a');
+      a.download = XA.filename.filenameFor({ run: saved, source: saved.source, ext: 'json', suffix: '_backup' });
+      a.href = URL.createObjectURL(new Blob([XA.exportJson.serializeJson(saved, posts)], { type: 'application/json' }));
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      show('Requested a direct backup of ' + posts.length.toLocaleString() + ' posts. Check browser downloads.');
+    } catch (error) { show(error.message, true); }
+  });
   if (XA.messages.UNFINISHED_STATES.includes(run.state) && run.source && run.source.sourceUrl) {
     mk('Open source to resume', () => chrome.tabs.create({ url: run.source.sourceUrl }));
   }
   mk('Delete', () => deleteRun(run), 'danger');
   detail.appendChild(actions);
   detail.appendChild(mediaStatus);
+  follow({ runId }, request);
 
   detail.appendChild(el('h3', null, 'Build upon this archive'));
   const jobStatus = await send({ type: M.GET_FULFILLMENT_STATUS, runId, refreshCandidates: true });
@@ -415,7 +456,7 @@ async function selectRun(runId) {
   const jobs = status.jobs || [];
   const card = el('section', 'fulfillment-card');
   card.appendChild(el('p', 'fulfillment-copy',
-    'Visit one candidate link at a time in one reused worker window. Changes save locally immediately, and export buttons always download the latest improved version. Cautious pacing lowers request pressure but cannot guarantee against rate limits.'));
+    'Open missing threads and quotes one link at a time in a separate window. Each result saves automatically.'));
   const summary = el('div', 'fulfillment-summary');
   const count = (id, label, value) => {
     const item = el('span', null, label + value);
@@ -493,9 +534,9 @@ async function selectRun(runId) {
     clearJobPoll();
     selectRun(runId);
   });
-  const download = el('button', '', 'Download updated JSON + HTML');
-  download.addEventListener('click', () => exportRun(run, ['json', 'html']));
-  controls.append(start, pause, download);
+  const updated = el('button', '', 'Download updated JSON + HTML');
+  updated.addEventListener('click', () => download(['json', 'html']));
+  controls.append(start, pause, updated);
   card.appendChild(controls);
   const errorLine = el('p', 'fulfillment-error');
   card.appendChild(errorLine);
@@ -599,27 +640,6 @@ function pollJobs(runId) {
       selectRun(runId);
     }
   }, 3000);
-}
-
-async function exportRun(run, formats) {
-  const resp = await send({ type: M.EXPORT_RUN, runId: run.id, formats, media: false });
-  alert(resp && resp.ok
-    ? 'Exported: ' + (resp.files || []).join(', ')
-    : 'Export failed: ' + ((resp && resp.error) || 'unknown error'));
-}
-
-async function exportMedia(run, status) {
-  const consent = await XA.mediaConsent.request();
-  if (!consent.granted) { status.textContent = consent.error; return; }
-  status.textContent = 'Preparing media ZIP…';
-  const resp = await send({ type: M.EXPORT_RUN, runId: run.id, formats: ['mediazip'], media: true });
-  if (resp && resp.ok) {
-    const s = resp.mediaSummary;
-    status.textContent = 'Media ZIP saved' + (s ? '. ' + s.downloaded + '/' + s.total + ' images' +
-      (s.failed ? ' (' + s.failed + ' failed, see media-manifest.json)' : '') : '');
-  } else {
-    status.textContent = 'Media ZIP failed. ' + ((resp && resp.error) || 'Unknown error.');
-  }
 }
 
 async function deleteRun(run) {

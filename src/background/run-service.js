@@ -222,9 +222,9 @@
     });
     await setBadge(run.tabId, patched);
     if (claimed && patched) {
-      await XA.exportService.exportRun(run.id, patched.settings.exportFormats, {
+      return XA.exportService.exportRun(run.id, patched.settings.exportFormats, {
         media: patched.settings.autoMediaZip
-      }).catch(() => {});
+      });
     }
     return { ok: true };
   }
@@ -267,7 +267,7 @@
     if (staleForRun(runBefore, sender)) {
       return { ok: false, error: 'stale tab — this run is owned by another tab' };
     }
-    const result = await XA.db.upsertPosts(runId, msg.posts || []);
+    const result = await XA.db.upsertPosts(runId, msg.posts || [], { capture: true });
     const run = await XA.db.patchRun(runId, (r) => {
       r.stats.batches = (r.stats.batches || 0) + 1;
       r.runtime = Object.assign({}, r.runtime, msg.runtime || {});
@@ -320,9 +320,9 @@
       await setBadge(tabId, run, msg.runtime);
     }
     if (claimed && run) {
-      await XA.exportService.exportRun(runId, run.settings.exportFormats, {
+      return XA.exportService.exportRun(runId, run.settings.exportFormats, {
         media: run.settings.autoMediaZip
-      }).catch(() => {});
+      });
     }
     return { ok: true };
   }
@@ -346,6 +346,7 @@
     }
     if (!run && source.supported) {
       run = await XA.db.findUnfinishedRun(source.key);
+      if (!run) run = (await XA.db.listRuns({ sourceKey: source.key })).find((r) => r.stats?.posts > 0);
     }
     const canUpdateProfile = !!(source.supported && XA.profileService && await XA.profileService.updateBaseline(source));
     return { ok: true, source, controller: content ? content.controller : null, run, canUpdateProfile,

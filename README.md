@@ -23,7 +23,20 @@ The screenshots show the running extension with synthetic profiles.
 ![Thread proposals ready for review in the extension](docs/screenshots/profile-thread-review.png)
 
 The Manifest V3 extension reads the rendered X page and keeps records in its local
-IndexedDB. Individual runs can also export media ZIPs and visit thread or quote links.
+IndexedDB. Both individual runs and combined profiles can export media ZIPs.
+
+## Recover a saved capture
+
+Open **Archives & build**, select the run and choose **Save JSON directly**.
+This reads the saved posts from IndexedDB and uses a browser download link,
+independent of the export worker and image permission. It works with the X tab closed.
+Reload the existing extension in place when updating. Uninstalling removes local archives.
+
+**Download** in the popup uses the selected JSON and HTML formats. **Media ZIP**
+can run separately, including on paused captures. Automatic exports deliver the
+selected text files before fetching images. Check progress or retry from Archives
+after closing the popup. Restarting the browser can interrupt a download. Check
+browser downloads before retrying. The saved posts remain available.
 
 ---
 
@@ -113,7 +126,10 @@ Then:
 1. Click the toolbar icon. The popup shows the detected source (type, handle/tab, source key)
    plus a quick-settings section for the preset, limits, export formats, snapshots, filename
    template, and media ZIP toggle — the full field set lives on the options page.
-2. Press **Start**. An optional in-page panel appears (bottom-right) mirroring state, count,
+2. To cap the next run, enter a number such as `5000` under **Stop after posts**.
+   **Start** saves quick settings and applies the limit to unique saved IDs, including
+   the last batch. Later thread expansion can add more posts.
+   An optional in-page panel appears (bottom-right) mirroring state, count,
    elapsed time, and rest countdown.
 3. The scraper expands "Show more" text, extracts the viewport, persists the batch to
    IndexedDB, scrolls a jittered distance, and repeats — resting every N new posts.
@@ -152,7 +168,9 @@ account without removing its saved runs.
 3. Use **Update recent** after a qualifying full pass. It refreshes the tab, starts at
    the top, and requires ten distinct previously saved owner post IDs plus a known
    trailing post at least two days older than the previous newest timestamp. Pinned posts
-   do not advance the overlap. If the checkpoint is unavailable, use **Full capture**.
+   do not advance the overlap. Media grids without dates use 20 consecutive distinct
+   known IDs instead. A grid can supply just a thumbnail and status link. Other tabs
+   can fill in the text and date later. If the checkpoint is unavailable, use **Full capture**.
    The recent stop is saved as `known_overlap` and does not change the last full-pass date.
 4. Open **Browse posts** to search the local text and quotes, filter replies or reposts,
    or inspect which posts appeared in the Replies timeline.
@@ -161,8 +179,8 @@ account without removing its saved runs.
    A search end is evidence about the visible results.
 6. **Export JSON + text HTML** combines matching profile and date-search runs by status
    ID. JSON includes per-post source runs, separate reposts, and thread annotations.
-   HTML is searchable offline without embedded media. The per-run JSON, HTML, and
-   media export options are available in **Archives**.
+   HTML is searchable offline without embedded media. Choose **Media ZIP** in the
+   profile for a combined archive with images. Individual runs remain in **Archives**.
 
 ### Organize threads
 
@@ -370,6 +388,8 @@ Fully self-contained — inline CSS and JS, no remote libraries or trackers, saf
 offline. Light/dark (`prefers-color-scheme`), printable, archive metadata header with
 completeness/stop warnings and totals. Client-side search, media/reply/quote filters, and
 chronological sorting. Untrusted content is escaped everywhere; text URLs are linkified.
+Where X exposed a parent link and both posts are saved, **Saved parent** and
+**Saved replies** navigate within the report even across authors.
 Image `src`s default to the remote pbs.twimg.com URLs; in a media ZIP they are rewritten
 to bundled `media/` files with remote fallback on error.
 
@@ -384,9 +404,12 @@ x_<source>_<count>.zip
 └─ media-manifest.json     # url, local path, byte count, per-file error
 ```
 
-Fetches run with bounded concurrency and one retry. A failed image is recorded in
-`media-manifest.json` and does not fail the archive; the offline HTML keeps the remote
-URL for anything not downloaded. Extension is inferred from `Content-Type`, then URL.
+The extension fetches up to four images at once from `https://pbs.twimg.com`.
+Each attempt has a 15-second timeout and transient failures get one retry.
+Failed images appear in `media-manifest.json` and keep their original URLs in HTML.
+Large collections split into numbered ZIPs at about 512 MiB of media per part.
+Extract all parts into the same empty folder. The last part includes the report,
+JSON and complete manifest. Videos remain links and posters.
 
 ---
 
@@ -485,8 +508,8 @@ Uninstalling the extension removes everything it stored.
 - *No new posts / stall warnings* — the tab was hidden or X showed an error surface;
   keep it visible and online. With `continueWhenHidden` on, throttled capture is best
   effort only and may be slow or incomplete.
-- *Media ZIP disabled* — the first download asks for `pbs.twimg.com` access; granting it is
-  required to fetch images.
+- *Image access missing* — pause active captures, then choose **Media ZIP** to
+  request `pbs.twimg.com` access. Text exports work without this permission.
 - *Export produced fewer posts* — check the run's `stopReason` and warnings; `limited` and
   `error` states mean capture is incomplete.
 - *Fulfillment paused or failed* — open the Build upon job details and inspect its persisted

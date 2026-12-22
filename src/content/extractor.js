@@ -524,6 +524,33 @@
     return roots;
   }
 
+  // The Media tab may render linked thumbnails without tweet articles or
+  // captions. Keep their real status IDs so richer timeline rows can merge.
+  function mediaGrid(scope, ctx) {
+    const byId = new Map();
+    const column = scope.querySelector('[data-testid="primaryColumn"]') || scope;
+    for (const link of column.querySelectorAll('a[href*="/status/"]')) {
+      if (link.closest('article')) continue;
+      const href = u().absUrl(link.getAttribute('href'));
+      const match = href?.match(/^https:\/\/x\.com\/([\w]{1,15})\/status\/(\d+)(?:\/(photo|video)\/\d+)?$/i);
+      if (!match || match[1].toLowerCase() !== ctx.author?.toLowerCase()) continue;
+      const img = link.querySelector('img[src*="pbs.twimg.com/"]');
+      const src = img?.getAttribute('src') || link.querySelector('video[poster]')?.getAttribute('poster');
+      if (isSkippedImage(src) || !/^https:\/\/pbs\.twimg\.com\//i.test(src)) continue;
+      const url = upgradeMediaUrl(src);
+      const video = match[3] === 'video' || /video_thumb|amplify_video|tweet_video/i.test(url);
+      const post = XA.postModel.normalizePost({
+        tweet_url: u().canonicalStatusUrl(href), handle: '@' + match[1],
+        images: video ? [] : [url],
+        media: video ? [{ type: 'video', poster: url, permalink: href }] :
+          [{ type: 'image', url, alt: img?.getAttribute('alt') }],
+        timestamp_iso: link.querySelector('time')?.getAttribute('datetime') || null
+      }, ctx);
+      byId.set(post.id, XA.postModel.mergePosts(byId.get(post.id), post));
+    }
+    return byId;
+  }
+
   function extractVisible(root, ctx) {
     const c = ctx || {};
     const scope = root || document;
@@ -560,6 +587,15 @@
       posts.push(post);
     }
 
+    if (c.sourceType === 'profile' && c.sourceTab === 'media') {
+      const grid = mediaGrid(scope, c);
+      for (let i = 0; i < posts.length; i++) {
+        const id = posts[i].id;
+        if (grid.has(id)) posts[i] = XA.postModel.mergePosts(posts[i], grid.get(id));
+        grid.delete(id);
+      }
+      posts.push(...grid.values());
+    }
     const tail = ordered[ordered.length - 1];
     const newTail = tail ? {
       handle: tail.handle,

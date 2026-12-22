@@ -39,6 +39,21 @@ describe('export format normalization', () => {
 });
 
 describe('offscreen and download lifecycle', () => {
+  it('confirms a download that finished before its ID was registered', async () => {
+    const prev = globalThis.chrome;
+    globalThis.chrome = {
+      runtime: {},
+      downloads: {
+        download: (_, cb) => cb(123),
+        search: async ({ id }) => [{ id, state: 'complete' }]
+      }
+    };
+    try {
+      await expect(XA.exportService.downloadOne({ url: 'blob:test/abc', filename: 'x.json' }))
+        .resolves.toMatchObject({ state: 'complete' });
+    } finally { globalThis.chrome = prev; }
+  });
+
   it('creates the offscreen document once for concurrent ensureOffscreen calls', async () => {
     const prev = globalThis.chrome;
     let resolveCreate;

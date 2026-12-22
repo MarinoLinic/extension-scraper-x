@@ -17,6 +17,32 @@ function post(id, text, author = 'Alice', extras = {}) {
 }
 
 describe('saved profile sources', () => {
+  it('joins media tiles by status ID with captions and ignores unrelated grid links', () => {
+    const root = document.createElement('main');
+    root.innerHTML = `
+      <a href="/alice/status/23/photo/1"><img src="https://pbs.twimg.com/media/A?name=small"></a>
+      <a href="/Alice/status/23/photo/2"><img src="https://pbs.twimg.com/media/B"></a>
+      <a href="/Alice/status/45/video/1"><img src="https://pbs.twimg.com/ext_tw_video_thumb/C"></a>
+      <a href="/other/status/17/photo/1"><img src="https://pbs.twimg.com/media/D"></a>`;
+    const { posts } = XA.extractor.extractVisible(root, { sourceType: 'profile', sourceTab: 'media', author: 'Alice' });
+    expect(posts).toHaveLength(2);
+    expect(posts[0].images).toEqual(['https://pbs.twimg.com/media/A?name=large', 'https://pbs.twimg.com/media/B']);
+    expect(posts[1].media[0]).toMatchObject({ type: 'video', permalink: 'https://x.com/Alice/status/45/video/1' });
+    const merged = model.collect([{ id: 'm', source: { ...source, tab: 'media' } }, { id: 'p', source }],
+      [posts, [post(23, 'caption')]], 'Alice');
+    expect(merged.posts).toHaveLength(2);
+    expect(merged.posts[0]).toMatchObject({ text: 'caption', images: posts[0].images });
+  });
+
+  it('links archived parents and their direct replies in both directions, including across authors', () => {
+    const posts = [post(40, 'original'), post(41, 'reply', 'Bob', { reply_parent_url: 'https://x.com/Alice/status/40' }),
+      post(42, 'another', 'Alice', { reply_parent_url: 'https://x.com/Bob/status/900' })];
+    const html = XA.exportHtml.renderHtmlReport({}, posts);
+    expect(html).toContain('href="#status-40">Saved parent');
+    expect(html).toContain('href="#status-41"');
+    expect(html).toContain('href="https://x.com/i/status/900"');
+  });
+
   it('accepts profile URLs and excludes off-site URLs, status links and reserved routes', () => {
     expect(model.parseHandle(' https://twitter.com/Alice/?x=1 ')).toBe('Alice');
     expect(model.parseHandle('@alice_12')).toBe('alice_12');
@@ -178,6 +204,14 @@ describe('safe capture decisions', () => {
     const known = [post(1, 'Known'), post(2, 'Known'), post(3, 'Known')];
     c.run = { source, profileUpdate: { minimum: 3, cutoff: '2026-11-22T00:00:00.000Z', ids: ['1', '2', '3'] } };
     expect(c.reachedUpdateCheckpoint(known)).toBe(true);
+  });
+
+  it('only stops a date-free media update after a distinct uninterrupted set of known tiles', () => {
+    const c = new XA.content.ScraperController();
+    const tile = (id) => post(id, '', 'Alice', { timestamp_iso: null });
+    c.run = { source, profileUpdate: { mediaGrid: true, minimum: 3, ids: ['1', '2', '3', '4'] } };
+    expect(c.reachedUpdateCheckpoint([tile(1), tile(1), tile(5), tile(2), tile(3)])).toBe(false);
+    expect(c.reachedUpdateCheckpoint([tile(3), tile(4)])).toBe(true);
   });
 
   it('does not interpret a tweet quoting an access error as a site notice', () => {

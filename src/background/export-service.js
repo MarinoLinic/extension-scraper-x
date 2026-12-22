@@ -6,7 +6,7 @@
   const OFFSCREEN_URL = 'src/offscreen/offscreen.html';
   const pendingDownloads = new Map();
   let creatingOffscreen = null;
-  let activeExports = 0;
+  const starts = new Map();
 
   async function hasOffscreen() {
     try {
@@ -23,6 +23,7 @@
   }
 
   async function ensureOffscreen() {
+    if (creatingOffscreen) return creatingOffscreen;
     if (await hasOffscreen()) return;
     if (!creatingOffscreen) {
       const create = chrome.offscreen.createDocument({
@@ -38,42 +39,35 @@
     await creatingOffscreen;
   }
 
-  async function closeOffscreenSoon() {
-    try {
-      if (activeExports || pendingDownloads.size) return;
-      if (await hasOffscreen() && !activeExports && !pendingDownloads.size) {
-        await chrome.offscreen.closeDocument();
-      }
-    } catch (_) { /* ignore */ }
-  }
-
-  function sendToOffscreen(msg, timeoutMs) {
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('offscreen export timeout')), timeoutMs || 120000);
-      try {
-        chrome.runtime.sendMessage(msg, (resp) => {
-          clearTimeout(timer);
-          const err = chrome.runtime.lastError;
-          if (err) reject(new Error(err.message));
-          else resolve(resp);
-        });
-      } catch (e) { clearTimeout(timer); reject(e); }
-    });
-  }
-
+  // A tiny download may already be complete when download() returns its ID.
+  // Reconcile against Chrome's history and keep checking if an event is lost.
   function trackDownload(downloadId) {
     return new Promise((resolve) => {
-      pendingDownloads.set(downloadId, resolve);
+      const finish = (state) => {
+        clearInterval(poll);
+        clearTimeout(deadline);
+        pendingDownloads.delete(downloadId);
+        resolve(state);
+      };
+      const check = async () => {
+        try {
+          const [item] = await chrome.downloads.search({ id: downloadId });
+          if (item) onDownloadChanged({ id: downloadId, state: { current: item.state } });
+        } catch (_) { /* onChanged is the primary signal */ }
+      };
+      const poll = setInterval(check, 3000);
+      const deadline = setTimeout(() => finish('unconfirmed'), 240000);
+      pendingDownloads.set(downloadId, finish);
+      check();
     });
   }
 
   function onDownloadChanged(delta) {
-    if (!delta || !delta.id) return;
+    if (delta?.id == null) return;
     if (!pendingDownloads.has(delta.id)) return;
     const state = delta.state && delta.state.current;
     if (state === 'complete' || state === 'interrupted') {
       pendingDownloads.get(delta.id)(state);
-      pendingDownloads.delete(delta.id);
     }
   }
 
@@ -83,6 +77,7 @@
 
   function downloadOne(file, saveAs) {
     return new Promise((resolve, reject) => {
+      const deadline = setTimeout(() => reject(new Error('Download did not start. Check browser downloads.')), 240000);
       try {
         chrome.downloads.download({
           url: file.url,
@@ -90,10 +85,15 @@
           saveAs: !!saveAs,
           conflictAction: 'uniquify'
         }, (id) => {
+          clearTimeout(deadline);
           const err = chrome.runtime.lastError;
           if (err) { reject(new Error(err.message)); return; }
           if (id == null) { reject(new Error('download did not start')); return; }
           trackDownload(id).then((state) => {
+            if (state === 'unconfirmed') {
+              reject(new Error('Check browser downloads for ' + file.filename + ' before retrying.'));
+              return;
+            }
             if (state === 'interrupted') {
               reject(new Error('download was interrupted: ' + file.filename));
               return;
@@ -101,7 +101,7 @@
             resolve({ id, state, filename: file.filename });
           });
         });
-      } catch (e) { reject(e); }
+      } catch (e) { clearTimeout(deadline); reject(e); }
     });
   }
 
@@ -140,98 +140,73 @@
     return { formats: list, mediaWarning };
   }
 
-  async function exportRun(runId, formats, opts) {
-    activeExports += 1;
-    try {
-      const o = opts || {};
-      const wantsMedia = !!o.media || normalizeFormats(formats).includes('mediazip');
-      const plan = planFormats(
-        formats, wantsMedia, wantsMedia ? await hasMediaPermission() : false);
-      if (plan.error) return { ok: false, error: plan.error };
-      const jobFormats = plan.formats;
-      const mediaWarning = plan.mediaWarning;
-      const run = await XA.db.getRun(runId);
-      if (!run) return { ok: false, error: 'run not found' };
-      const settings = run.settings || await XA.settings.loadSettings();
-      const job = {
-        id: XA.util.uid('export'),
-        runId,
-        kind: jobFormats.length ? jobFormats.join('+') : 'export',
-        state: 'pending',
-        files: [],
-        error: null,
-        createdAt: XA.util.nowIso(),
-        updatedAt: XA.util.nowIso()
-      };
-      await XA.db.putExportJob(job);
-      try {
-        await ensureOffscreen();
-        const template = (settings.filenameTemplate) || 'x_%type_%handle_%date_%num';
-        const resp = await sendToOffscreen({
-          type: M().XAR_OFFSCREEN_EXPORT,
-          jobId: job.id,
-          runId: run.id,
-          formats: jobFormats,
-          template,
-          mediaSettings: settings.media,
-          snapshot: !!o.snapshot
-        }, jobFormats.includes('mediazip') ? 300000 : 120000);
-        if (!resp || resp.ok === false) {
-          throw new Error((resp && resp.error) || 'offscreen export failed');
-        }
-        const results = [];
-        for (const file of resp.files || []) {
-          results.push(await downloadOne(file, o.saveAs != null ? o.saveAs : settings.saveAs));
-        }
-        job.state = 'done';
-        job.files = results.map((r) => r.filename);
-        job.updatedAt = XA.util.nowIso();
-        await XA.db.putExportJob(job);
-        const done = { ok: true, files: job.files, mediaSummary: resp.mediaSummary || null };
-        if (mediaWarning) done.mediaWarning = mediaWarning;
-        return done;
-      } catch (e) {
-        job.state = 'failed';
-        job.error = String(e && e.message || e);
-        job.updatedAt = XA.util.nowIso();
-        await XA.db.putExportJob(job);
-        return { ok: false, error: job.error };
-      }
-    } finally {
-      activeExports -= 1;
-      if (!activeExports && !pendingDownloads.size) await closeOffscreenSoon();
+  async function status(runId, jobId) {
+    const job = jobId ? await XA.db.getExportJob(jobId) :
+      (await XA.db.listExportJobs(runId)).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    if (job?.state === 'pending' && Date.now() - Date.parse(job.updatedAt) > 60000) {
+      return { ...job, state: 'failed', error: 'Export stopped responding. Check browser downloads and retry.' };
     }
+    return job || null;
   }
 
-  function onSuspendCleanup() {
-    for (const resolve of pendingDownloads.values()) resolve('interrupted');
-    pendingDownloads.clear();
-  }
-
-  async function exportProfile(handle) {
-    activeExports += 1;
+  async function startJob(request, settings, plan) {
+    if (!plan.formats.length) return { ok: false, error: 'Choose a download format.' };
+    const now = XA.util.nowIso();
+    const job = {
+      id: XA.util.uid('export'), runId: request.runId,
+      kind: plan.formats.join('+'), state: 'pending', files: [],
+      message: 'Preparing download…', createdAt: now, updatedAt: now,
+      warning: plan.mediaWarning ? 'Image access is missing. Choose Media ZIP to grant it.' : null
+    };
     try {
       await ensureOffscreen();
-      const settings = await XA.settings.loadSettings();
-      const response = await sendToOffscreen({
-        type: M().XAR_OFFSCREEN_EXPORT, profileHandle: handle,
-        formats: ['json', 'html'], template: 'x_profile_%handle_archive_%date_%num'
-      }, 120000);
-      if (!response?.ok) throw new Error(response?.error || 'Profile export failed.');
-      const files = [];
-      for (const file of response.files) {
-        files.push((await downloadOne(file, settings.saveAs)).filename);
-      }
-      return { ok: true, files };
-    } finally {
-      activeExports -= 1;
-      if (!activeExports && !pendingDownloads.size) await closeOffscreenSoon();
+      // The document owns the job. Acknowledge immediately instead of holding a
+      // worker message channel open for the entire media fetch.
+      const response = await Promise.race([
+        chrome.runtime.sendMessage({
+          ...request, type: M().XAR_OFFSCREEN_EXPORT, job, formats: plan.formats,
+          saveAs: request.saveAs ?? settings.saveAs, mediaSettings: settings.media,
+          template: request.profileHandle ? 'x_profile_%handle_archive_%date_%num' : settings.filenameTemplate
+        }),
+        XA.util.sleep(15000).then(() => { throw new Error('Export worker did not respond.'); })
+      ]);
+      if (!response?.ok) throw new Error(response?.error || 'Could not start export.');
+      return { ok: true, jobId: response.jobId };
+    } catch (error) {
+      job.state = 'failed';
+      job.error = error.message;
+      await XA.db.putExportJob(job);
+      return { ok: false, error: job.error };
     }
+  }
+
+  async function dispatch(request, settings, formats, media) {
+    const wantsMedia = media || normalizeFormats(formats).includes('mediazip');
+    const plan = planFormats(formats, wantsMedia, wantsMedia && await hasMediaPermission());
+    if (plan.error) return { ok: false, error: 'Grant image access to download a media ZIP.' };
+    const key = [request.runId, request.revision, plan.formats.join('+'), !!request.snapshot].join(':');
+    if (!starts.has(key)) {
+      starts.set(key, startJob(request, settings, plan).finally(() => starts.delete(key)));
+    }
+    return starts.get(key);
+  }
+
+  async function exportRun(runId, formats, opts = {}) {
+    const run = await XA.db.getRun(runId);
+    if (!run) return { ok: false, error: 'Archive not found.' };
+    const settings = run.settings || await XA.settings.loadSettings();
+    return dispatch({ runId, revision: run.updatedAt, snapshot: !!opts.snapshot, saveAs: opts.saveAs }, settings, formats, opts.media);
+  }
+
+  async function exportProfile(handle, media) {
+    const name = XA.profileModel.parseHandle(handle);
+    if (!name) return { ok: false, error: 'Invalid profile.' };
+    return dispatch({ runId: 'profile:' + name.toLowerCase(), profileHandle: name },
+      await XA.settings.loadSettings(), media ? ['mediazip'] : ['json', 'html'], media);
   }
 
   XA.exportService = {
-    ensureOffscreen, hasOffscreen, closeOffscreenSoon, hasMediaPermission,
-    normalizeFormats, planFormats,
-    exportRun, exportProfile, downloadOne, onDownloadChanged, onSuspendCleanup
+    ensureOffscreen, hasOffscreen, hasMediaPermission, normalizeFormats, planFormats,
+    exportRun, exportProfile, status, downloadOne, onDownloadChanged
   };
 })();

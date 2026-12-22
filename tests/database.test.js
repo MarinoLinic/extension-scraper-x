@@ -74,6 +74,19 @@ describe('run persistence', () => {
 });
 
 describe('post upserts', () => {
+  it('caps unique capture rows across reloads while retaining richer duplicates and later additions', async () => {
+    const run = makeRun({ settings: { maxPosts: 3 } });
+    await db.createRun(run);
+    const capture = (posts) => db.upsertPosts(run.id, posts, { capture: true });
+    await capture([makePost(1), makePost(2)]);
+    db.resetForTests();
+    const batch = await capture([makePost(2), makePost(3), makePost(4), makePost(1, { text: 'expanded text' })]);
+    expect(batch).toMatchObject({ added: 1, count: 3 });
+    expect((await capture([makePost(4)])).count).toBe(3);
+    expect((await db.getPosts(run.id))[0].text).toBe('expanded text');
+    expect((await db.upsertPosts(run.id, [makePost(4)])).count).toBe(4);
+  });
+
   it('persists new posts and dedupes by run+id', async () => {
     const run = makeRun();
     await db.createRun(run);

@@ -23,6 +23,8 @@
     STOP_RUN: 'STOP_RUN',
     UPSERT_POSTS: 'UPSERT_POSTS',
     EXPORT_RUN: 'EXPORT_RUN',
+    GET_EXPORT_STATUS: 'GET_EXPORT_STATUS',
+    DOWNLOAD_FILE: 'DOWNLOAD_FILE',
     GET_RUN: 'GET_RUN',
     LIST_RUNS: 'LIST_RUNS',
     DELETE_RUN: 'DELETE_RUN',
@@ -70,7 +72,36 @@
 
   const THREAD_CONFIDENCE = { HIGH: 'high', MEDIUM: 'medium', LOW: 'low' };
 
+  function exportText(job) {
+    if (!job) return '';
+    const summary = job.mediaSummary;
+    const lines = [];
+    if (job.files.length) lines.push(job.files.length > 1 ? 'Saved ' + job.files.length + ' files' : 'Saved ' + job.files[0]);
+    if (job.state === 'pending') lines.push(job.message || 'Preparing download…');
+    if (job.state === 'failed') lines.push(job.error || 'Download failed. Retry from Archives.');
+    if (job.warning) lines.push(job.warning);
+    if (summary && job.state === 'done') {
+      lines.push(summary.downloaded + '/' + summary.total + ' images' +
+        (summary.failed ? ' · ' + summary.failed + ' failed (see media-manifest.json)' : ''));
+      if (summary.parts > 1) lines.push('Extract all ' + summary.parts + ' ZIPs into the same folder.');
+    }
+    return lines.join(' · ');
+  }
+
+  async function watchExport(query, show, current = () => true) {
+    while (current()) {
+      const response = await chrome.runtime.sendMessage({ type: MSG.GET_EXPORT_STATUS, ...query });
+      if (!response?.ok) throw new Error(response?.error || 'Check downloads in Archives.');
+      const job = response.job;
+      if (!job || !current()) return;
+      show(exportText(job), job.state === 'failed');
+      if (job.state !== 'pending') return;
+      await XA.util.sleep(1000);
+    }
+  }
+
   XA.messages = {
+    exportText, watchExport,
     RUN_STATES, ACTIVE_STATES, UNFINISHED_STATES, STOP_REASONS, MSG,
     CAPTURE_CONTEXTS, THREAD_JOB_STATES, THREAD_CONFIDENCE
   };

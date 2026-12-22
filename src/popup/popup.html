@@ -47,19 +47,22 @@
 </section>
 
 <section class="xar-controls secondary">
-  <button id="xar-export">Export</button>
+  <button id="xar-export">Download</button>
   <button id="xar-mediazip" hidden>Media ZIP</button>
   <button id="xar-profiles">Profiles</button>
   <button id="xar-archives">Archives &amp; build</button>
   <button id="xar-settings">Settings</button>
 </section>
 
+<div class="xar-footer" id="xar-status" role="status"></div>
+<div class="xar-footer" id="xar-download" role="status"></div>
+
 <details class="xar-quick" open>
   <summary>Quick settings</summary>
   <div class="xar-q-grid">
     <label class="xar-q-row"><span>Preset</span><select id="xar-q-preset"></select></label>
     <label class="xar-q-row"><span>Max active minutes</span><input id="xar-q-max-minutes" type="number" min="1" placeholder="no limit"></label>
-    <label class="xar-q-row"><span>Max posts</span><input id="xar-q-max-posts" type="number" min="1" placeholder="no limit"></label>
+    <label class="xar-q-row"><span>Stop after posts</span><input id="xar-q-max-posts" type="number" min="1" max="1000000" placeholder="no limit"></label>
     <label class="xar-q-row"><span>Oldest date</span><input id="xar-q-oldest-date" type="date"></label>
     <div class="xar-q-row"><span>Export formats</span>
       <span class="xar-q-checks">
@@ -76,10 +79,8 @@
     <button id="xar-q-reset">Reset to defaults</button>
     <span id="xar-q-status" class="xar-q-status"></span>
   </div>
-  <div class="xar-q-desc">Full settings live on the Settings page.</div>
 </details>
 
-<div class="xar-footer" id="xar-status" role="status"></div>
 <script type="module" src="popup.js"></script>
 </body>
 </html>

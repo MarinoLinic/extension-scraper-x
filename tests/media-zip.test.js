@@ -66,13 +66,13 @@ describe('paths and extensions', () => {
 });
 
 describe('ZIP build and manifest', () => {
-  it('builds a readable zip with manifest recording failures', () => {
+  it('builds a readable zip with manifest recording failures', async () => {
     const results = new Map([
       ['https://pbs.twimg.com/media/IMG1?name=large', { bytes: new Uint8Array([137, 80, 78, 71]), contentType: 'image/png' }],
       ['https://pbs.twimg.com/media/QIMG1?name=large', { bytes: new Uint8Array([1, 2, 3]), contentType: 'image/jpeg' }]
     ]);
     const failures = [{ url: 'https://pbs.twimg.com/card_img/1', error: 'HTTP 404' }];
-    const { zipBytes, manifest, mediaMap } = mz.buildMediaZip({
+    const { files, manifest, mediaMap } = mz.mediaDocuments({
       run: { id: 'r1', source: { label: 'test' }, state: 'completed' },
       posts,
       results,
@@ -80,7 +80,10 @@ describe('ZIP build and manifest', () => {
       mediaSettings: { postImages: true, quotedImages: true, cardImages: true, avatars: false }
     });
 
-    const unzipped = fflate.unzipSync(zipBytes);
+    const volume = mz.createVolume();
+    for (const [url, result] of results) volume.add(mediaMap[url], result.bytes);
+    for (const [name, bytes] of Object.entries(files)) volume.add(name, bytes);
+    const unzipped = fflate.unzipSync(new Uint8Array(await volume.finish().arrayBuffer()));
     const names = Object.keys(unzipped).sort();
     expect(names).toContain('archive.json');
     expect(names).toContain('index.html');

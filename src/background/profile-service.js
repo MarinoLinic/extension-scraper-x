@@ -175,8 +175,18 @@
     const latest = await updateBaseline(source);
     if (!latest) return null;
     const handle = source.handle;
-    const recent = (await XA.db.getPosts(latest.id)).filter((post) =>
-      XA.profileModel.postIsBy(post, handle) && !!post.timestamp_iso && !/pinned/i.test(post.social_context || ''))
+    const owner = (await XA.db.getPosts(latest.id)).filter((post) =>
+      XA.profileModel.postIsBy(post, handle) && !/pinned/i.test(post.social_context || ''));
+    // Linked thumbnails often omit dates. Keep capture order and require
+    // a longer stretch of matching IDs instead of fabricating timestamps.
+    if (source.tab === 'media' && owner.some((post) => !post.timestamp_iso)) {
+      if (owner.length < OVERLAP_TARGET * 2) return null;
+      return {
+        baselineRunId: latest.id, newest: null, cutoff: null, minimum: OVERLAP_TARGET * 2,
+        mediaGrid: true, ids: owner.slice(0, 160).map(({ id }) => id)
+      };
+    }
+    const recent = owner.filter((post) => post.timestamp_iso)
       .sort((a, b) => b.timestamp_iso.localeCompare(a.timestamp_iso)).slice(0, 160);
     if (recent.length < OVERLAP_TARGET) return null;
     const newest = Date.parse(recent[0].timestamp_iso);

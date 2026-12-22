@@ -28,6 +28,9 @@ h2 { font-size: 17px; margin: 8px 0 12px; }
 h3 { font-size: 14px; margin: 22px 0 8px; color: #9db2c0; text-transform: uppercase; letter-spacing: 0.4px; }
 .note { color: #8b98a5; font-size: 13px; }
 .note.warn { color: #e8b04b; }
+.profile-download:not(:empty) { padding: 0 18px 10px; overflow-wrap: anywhere; }
+.arch-detail { min-width: 0; }
+.arch-detail [role=status] { overflow-wrap: anywhere; }
 .background-guide {
   background: #1c1f23;
   border: 1px solid #2f3336;

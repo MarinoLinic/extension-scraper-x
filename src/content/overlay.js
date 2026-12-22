@@ -59,7 +59,8 @@ button:hover{background:#38444d}
         '<div class="row"><span class="label">Posts</span><span data-el="count">0</span></div>' +
         '<div class="row"><span class="label">Active</span><span data-el="elapsed">0s</span></div>' +
         '<div class="row" data-el="restrow" style="display:none"><span class="label">Rest</span><span data-el="rest"></span></div>' +
-        '<div class="msg" data-el="msg"></div></div>' +
+        '<div class="msg" data-el="msg"></div>' +
+        '<div role="status" data-el="download" style="overflow-wrap:anywhere"></div></div>' +
         '<div class="controls">' +
         '<button data-act="pause">Pause</button>' +
         '<button data-act="resume" style="display:none">Resume</button>' +
@@ -148,6 +149,7 @@ button:hover{background:#38444d}
       if (resting) this.els.rest.textContent = XA.util.formatDuration(s.restRemainingMs);
       this.els.msg.textContent = s.message || '';
       const pauseBtn = this.panel.querySelector('[data-act="pause"]');
+      this.panel.querySelector('[data-act="stop"]').hidden = !['running', 'resting', 'paused'].includes(state);
       const resumeBtn = this.panel.querySelector('[data-act="resume"]');
       if (pauseBtn && resumeBtn) {
         pauseBtn.style.display = (state === 'running' || state === 'resting') ? '' : 'none';

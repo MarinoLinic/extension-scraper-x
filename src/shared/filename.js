@@ -66,11 +66,12 @@
     const ext = c.ext ? String(c.ext).replace(/^\./, '') : '';
     const suffix = c.suffix ? String(c.suffix) : '';
     const base = expandTemplate(template, c);
-    if (!ext || template.indexOf('%ext') !== -1) return base + suffix;
+    if (!ext) return base + suffix;
     const tail = '.' + ext;
     if (base.toLowerCase().endsWith(tail.toLowerCase())) {
       return base.slice(0, base.length - tail.length) + suffix + tail;
     }
+    if (template.includes('%ext')) return base + suffix;
     return base + suffix + tail;
   }
 

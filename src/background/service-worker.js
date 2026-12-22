@@ -130,7 +130,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.type) return false;
   switch (msg.type) {
     case M.GET_TAB_CONTEXT:
-      respond(sendResponse, XA.runService.contextForTab(msg.tabId));
+      respond(sendResponse, XA.runService.contextForTab(msg.tabId).then(async (context) => ({
+        ...context, download: context.run && await XA.exportService.status(context.run.id)
+      })));
       return true;
     case M.START_RUN:
       respond(sendResponse, XA.runService.startRun(msg));
@@ -151,6 +153,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       respond(sendResponse, XA.exportService.exportRun(msg.runId, msg.formats, {
         media: msg.media, snapshot: msg.snapshot, saveAs: msg.saveAs
       }));
+      return true;
+    case M.GET_EXPORT_STATUS:
+      respond(sendResponse, XA.exportService.status(msg.runId, msg.jobId).then((job) => ({ ok: true, job })));
+      return true;
+    case M.DOWNLOAD_FILE:
+      if (sender.url !== chrome.runtime.getURL('src/offscreen/offscreen.html') ||
+          !msg.file?.url?.startsWith('blob:' + chrome.runtime.getURL(''))) return false;
+      respond(sendResponse, XA.exportService.downloadOne(msg.file, msg.saveAs).then(() => ({ ok: true })));
       return true;
     case M.GET_RUN:
       respond(sendResponse, (async () => {
@@ -203,7 +213,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       respond(sendResponse, XA.profileService.startSearch(msg.handle, msg.from, msg.before));
       return true;
     case M.EXPORT_PROFILE:
-      respond(sendResponse, XA.exportService.exportProfile(msg.handle));
+      respond(sendResponse, XA.exportService.exportProfile(msg.handle, msg.media));
       return true;
     case M.GET_AI_BATCH:
       respond(sendResponse, XA.profileService.read(msg.handle).then(({ info, posts, groups }) => {

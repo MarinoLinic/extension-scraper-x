@@ -151,7 +151,7 @@
     return inner;
   }
 
-  function renderCard(post, mediaMap, offline) {
+  function renderCard(post, mediaMap, offline, ids, replies) {
     const replyTargets = (post.replying_to || []).map((r) => {
       const url = safeUrl(r.profile_url);
       const h = esc(r.handle);
@@ -161,8 +161,14 @@
     if (post.social_context) banners.push('<span class="xa-banner">' + linkifyText(post.social_context) + '</span>');
     if (post.is_reply && replyTargets) banners.push('<span class="xa-banner">Replying to ' + replyTargets + '</span>');
     const parentId = XA.util.statusIdFromUrl(post.reply_parent_url);
-    if (parentId) banners.push('<span class="xa-banner"><a href="https://x.com/i/status/' + esc(parentId) +
-      '" target="_blank" rel="noopener noreferrer">Parent post</a></span>');
+    if (parentId) banners.push(ids.has(parentId)
+      ? '<span class="xa-banner"><a href="#status-' + parentId + '">Saved parent</a></span>'
+      : '<span class="xa-banner"><a href="https://x.com/i/status/' + parentId +
+        '" target="_blank" rel="noopener noreferrer">Parent post</a></span>');
+    if (replies.has(post.id)) {
+      banners.push('<span class="xa-banner">Saved replies ' + replies.get(post.id).map((id, i) =>
+        '<a href="#status-' + id + '">' + (i + 1) + '</a>').join(' · ') + '</span>');
+    }
     if (post.is_thread) {
       const role = post.thread_role && post.thread_role !== 'standalone' ? post.thread_role : 'thread';
       const rootUrl = safeUrl(post.thread_id);
@@ -194,7 +200,7 @@
     if (m.views != null) metricParts.push('Views ' + m.views);
 
     const avatar = post.avatar_url ? imgTag(post.avatar_url, 'avatar', mediaMap, offline) : '';
-    const ts = post.date_displayed || post.timestamp_iso || '';
+    const ts = post.date_displayed || post.timestamp_iso || 'Original post';
     const tweetUrl = safeUrl(post.tweet_url);
     const tsLink = tweetUrl
       ? '<a class="xa-time" href="' + esc(tweetUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(ts) + '</a>'
@@ -402,7 +408,15 @@ apply();})();`;
         '<div class="xa-warnbox"><strong>Completeness notes</strong><br>') +
         warnings.map((w) => linkifyText(w)).join('<br>') + '</div>\n';
     }
-    html += profileAppendix(run?.profile, new Set(list.map(({ id }) => id)));
+    const ids = new Set(list.map(({ id }) => id));
+    const replies = new Map();
+    for (const post of list) {
+      const parent = XA.util.statusIdFromUrl(post.reply_parent_url);
+      if (!parent || !ids.has(parent) || !/^\d+$/.test(post.id) || parent === post.id) continue;
+      if (!replies.has(parent)) replies.set(parent, []);
+      replies.get(parent).push(post.id);
+    }
+    html += profileAppendix(run?.profile, ids);
     html += '<div class="xa-controls">' +
       '<input type="search" id="xaq" placeholder="Search text, author, cards…" aria-label="Search posts">' +
       (o.textOnly ? '' : '<label><input type="checkbox" id="xafmedia"> media</label>') +
@@ -415,7 +429,7 @@ apply();})();`;
       '</select>' +
       '<span class="xa-count" id="xafcount"></span>' +
       '</div>\n<main>\n';
-    for (const post of list) html += renderCard(post, mediaMap, offline) + '\n';
+    for (const post of list) html += renderCard(post, mediaMap, offline, ids, replies) + '\n';
     html += '</main>\n<script>' + CLIENT_JS + '</scr' + 'ipt>\n</body>\n</html>';
     return html;
   }

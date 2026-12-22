@@ -473,12 +473,31 @@ function renderDetail() {
     'X showed ' + header.postCountLabel + ' on ' + displayDate(header.observedAt)));
   if (current.oldest && current.newest) identity.append(node('div', 'note', displayDate(current.oldest) + ' to ' + displayDate(current.newest)));
   const actions = node('div', 'profile-actions');
-  const exportButton = button('Export JSON + text HTML', async () => {
-    status('Preparing the profile export…');
-    const result = await send('EXPORT_PROFILE', { handle: info.handle });
-    status('Saved ' + result.files.join(' and '));
-  }, 'primary');
-  if (postCount || repostCount) actions.append(exportButton);
+  const progress = node('div', 'note profile-download');
+  progress.setAttribute('role', 'status');
+  let generation = 0;
+  const follow = (query, token) => XA.messages.watchExport(query, (text, failed) => {
+    progress.textContent = text;
+    progress.classList.toggle('warn', failed);
+  }, () => progress.isConnected && generation === token);
+  const download = async (media) => {
+    const token = ++generation;
+    if (media) {
+      const consent = await XA.mediaConsent.request();
+      if (!consent.granted) throw new Error(consent.error);
+    }
+    progress.textContent = 'Preparing the profile export…';
+    try {
+      const { jobId } = await send('EXPORT_PROFILE', { handle: info.handle, media });
+      await follow({ jobId }, token);
+    } catch (error) {
+      progress.textContent = error.message;
+      progress.classList.add('warn');
+    }
+  };
+  if (postCount || repostCount) actions.append(
+    button('Export JSON + text HTML', () => download(false), 'primary'),
+    button('Media ZIP', () => download(true)));
   actions.append(button(info.tracked ? 'Untrack' : 'Track profile', async () => {
     await send('TRACK_PROFILE', { handle: info.handle, tracked: !info.tracked });
     await open(info.handle);
@@ -500,7 +519,8 @@ function renderDetail() {
   if (section === 'posts') renderPosts(body, current);
   else if (section === 'threads') renderThreads(body, current);
   else renderCapture(body, current);
-  root.append(heading, views, body);
+  root.append(heading, progress, views, body);
+  follow({ runId: 'profile:' + info.handle.toLowerCase() }, generation).catch((error) => status(error.message, true));
 }
 
 async function loadProfile(handle) {

@@ -28,6 +28,7 @@
     if (r.profileUpdate) {
       const { baselineRunId, newest, cutoff, minimum } = r.profileUpdate;
       result.archive.profileUpdate = { baselineRunId, newest, cutoff, minimum };
+      if (r.profileUpdate.mediaGrid) result.archive.profileUpdate.mediaGrid = true;
     }
     if (r.profile) result.profile = r.profile;
     return result;

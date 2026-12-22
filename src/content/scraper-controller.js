@@ -111,13 +111,21 @@
 
     reportState() {
       const runtime = this.runtimeSnapshot();
+      const runId = this.run?.id;
       this.sendToBackground({
         type: M().XAR_STATE,
-        runId: this.run ? this.run.id : null,
+        runId,
         state: this.state,
         stopReason: this.stopReason,
         runtime
-      }).catch(() => {});
+      }).then((response) => {
+        if (response?.jobId && this.overlay) {
+          return XA.messages.watchExport({ jobId: response.jobId },
+            (text) => this.showDownload(runId, text),
+            () => this.run?.id === runId && !this.exporting);
+        }
+        if (response?.error) this.showDownload(runId, response.error);
+      }).catch((error) => this.showDownload(runId, error.message));
       this.updateOverlay(runtime);
     }
 
@@ -125,7 +133,7 @@
       return {
         state: this.state,
         stopReason: this.stopReason,
-        posts: Math.max(this.persistedCount, this.collected.size),
+        posts: this.persistedCount,
         activeElapsedMs: this.elapsed(),
         restRemainingMs: this.state === 'resting' && this.restUntil
           ? Math.max(0, this.restUntil - this.now()) : null,
@@ -167,15 +175,33 @@
       this.sendToBackground({ type: M().RESUME_RUN, runId: this.run.id, tabId: null }).catch(() => {});
     }
 
-    exportNow() {
-      if (!this.run) return;
+    showDownload(id, text) {
+      if (this.run?.id === id && this.overlay?.els.download) this.overlay.els.download.textContent = text;
+    }
+
+    async exportNow() {
+      if (!this.run || this.exporting) return;
+      const id = this.run.id;
+      const show = (text) => this.showDownload(id, text);
       const formats = (this.settings && this.settings.exportFormats) || ['json', 'html'];
-      this.sendToBackground({ type: M().EXPORT_RUN, runId: this.run.id, formats, media: false }).catch(() => {});
+      this.exporting = true;
+      show('Preparing download…');
+      try {
+        if (this.saving) await this.saving;
+        const result = await this.sendToBackground({ type: M().EXPORT_RUN, runId: id, formats });
+        if (!result?.ok) throw new Error(result?.error || 'Export did not start.');
+        await XA.messages.watchExport({ jobId: result.jobId }, show, () => this.run?.id === id);
+      } catch (error) {
+        show(error.message + ' Open Archives to retry.');
+      } finally {
+        this.exporting = false;
+      }
     }
 
     async start(run, settings) {
       this.clearTimers();
       if (this.run?.id !== run.id) {
+        if (this.overlay?.els.download) this.overlay.els.download.textContent = '';
         this.collected.clear();
         this.pendingPosts = [];
         this.prevTail = null;
@@ -242,7 +268,7 @@
       if (!checkpoint) return false;
       const known = new Set(checkpoint.ids);
       for (const post of posts) {
-        if (!post.id || this.updateSeen.has(post.id) || !post.timestamp_iso ||
+        if (!post.id || this.updateSeen.has(post.id) || (!checkpoint.mediaGrid && !post.timestamp_iso) ||
             /pinned/i.test(post.social_context || '') ||
             !XA.profileModel.postIsBy(post, this.run.source.handle)) continue;
         this.updateSeen.add(post.id);
@@ -250,10 +276,10 @@
         else this.updateOverlap.clear();
       }
       const tail = [...posts].reverse().find((post) =>
-        post.timestamp_iso && !/pinned/i.test(post.social_context || '') &&
+        (checkpoint.mediaGrid || post.timestamp_iso) && !/pinned/i.test(post.social_context || '') &&
         XA.profileModel.postIsBy(post, this.run.source.handle));
       return this.updateOverlap.size >= checkpoint.minimum && known.has(tail?.id) &&
-        tail.timestamp_iso <= checkpoint.cutoff;
+        (checkpoint.mediaGrid || tail.timestamp_iso <= checkpoint.cutoff);
     }
 
     doScroll(px, humanize = true) {
@@ -314,13 +340,14 @@
       }
 
       const extraction = await this.extractVisibleNow();
+      if (this.state !== 'running') return;
       this.prevTail = extraction.tail || this.prevTail;
 
       const batch = this.absorbBatch(extraction.posts);
       this.lastAdded = 0;
       if (batch.length) {
         const ok = await this.flushBatch();
-        if (!ok) return;
+        if (!ok || this.state !== 'running') return;
       }
 
       if (this.reachedUpdateCheckpoint(extraction.posts)) {
@@ -333,7 +360,7 @@
         return;
       }
       const maxPosts = this.settings.maxPosts;
-      if (maxPosts && Math.max(this.persistedCount, this.collected.size) >= maxPosts) {
+      if (maxPosts && this.persistedCount >= maxPosts) {
         await this.finish('limited', 'max_posts', 'Post limit reached');
         return;
       }
@@ -422,7 +449,14 @@
     }
 
     async flushBatch() {
+      if (this.saving && !await this.saving) return false;
       if (!this.pendingPosts.length) return true;
+      this.saving = this.persistBatch();
+      try { return await this.saving; }
+      finally { this.saving = null; }
+    }
+
+    async persistBatch() {
       const posts = this.pendingPosts;
       this.pendingPosts = [];
       try {
@@ -460,7 +494,7 @@
     maybeSnapshot() {
       const every = this.settings.snapshotEveryPosts;
       if (!every) return;
-      const count = Math.max(this.persistedCount, this.collected.size);
+      const count = this.persistedCount;
       if (count - this.snapshotCount >= every) {
         this.snapshotCount = count;
         const formats = this.settings.exportFormats || ['json'];
@@ -540,6 +574,7 @@
         captureContext: 'timeline',
         sourceKey: this.run.source.key,
         sourceType: this.run.source.type,
+        sourceTab: this.run.source.tab,
         autoExpandText: false,
         prevTail: this.prevTail
       });

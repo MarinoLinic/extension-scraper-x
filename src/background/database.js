@@ -125,13 +125,18 @@
     await done;
   }
 
-  async function upsertPosts(runId, posts) {
+  async function upsertPosts(runId, posts, { capture = false } = {}) {
     const db = await openDB();
     const tx = db.transaction(['posts', 'runs'], 'readwrite');
     const done = txDone(tx);
     const postStore = tx.objectStore('posts');
     const runStore = tx.objectStore('runs');
     const run = await reqAsPromise(runStore.get(runId));
+    if (!run) throw new Error('Archive no longer exists');
+    // Apply the capture limit in the write transaction, including final flushes
+    // and resumed tabs. Imports and later thread additions are independent.
+    const limit = capture && run.settings?.maxPosts;
+    const before = limit ? await reqAsPromise(postStore.index('by-run').count(runId)) : 0;
     let seq = run && run.stats && run.stats.seq ? run.stats.seq : 0;
     let added = 0;
     let changed = 0;
@@ -139,6 +144,7 @@
       if (!incoming || !incoming.id) continue;
       const key = [runId, incoming.id];
       const existing = await reqAsPromise(postStore.get(key));
+      if (!existing && limit && before + added >= limit) continue;
       const merged = existing
         ? XA.postModel.mergePosts(existing, incoming)
         : XA.postModel.normalizePost(incoming, {});
@@ -149,14 +155,11 @@
       await reqAsPromise(postStore.put(merged));
       changed++;
     }
-    if (run) {
-      run.stats = Object.assign({}, run.stats, { seq });
-      run.stats.posts = await reqAsPromise(postStore.index('by-run').count(runId));
-      run.updatedAt = XA.util.nowIso();
-      await reqAsPromise(runStore.put(run));
-    }
+    const count = limit ? before + added : await reqAsPromise(postStore.index('by-run').count(runId));
+    run.stats = Object.assign({}, run.stats, { seq, posts: count });
+    run.updatedAt = XA.util.nowIso();
+    await reqAsPromise(runStore.put(run));
     await done;
-    const count = await store('posts', 'readonly', (s) => reqAsPromise(s.index('by-run').count(runId)));
     return { added, changed, count };
   }
 
@@ -187,8 +190,20 @@
     });
   }
 
-  const putExportJob = (job) =>
-    store('exportJobs', 'readwrite', (s) => reqAsPromise(s.put(job))).then(() => job);
+  async function putExportJob(job) {
+    // A long download can outlive the archive. Never recreate its history
+    // or start another part after the user removes the run.
+    const db = await openDB();
+    const tx = db.transaction(['runs', 'exportJobs'], 'readwrite');
+    if (!job.runId.startsWith('profile:') && !await reqAsPromise(tx.objectStore('runs').getKey(job.runId))) {
+      throw new Error('Archive no longer exists.');
+    }
+    tx.objectStore('exportJobs').put(job);
+    await txDone(tx);
+    return job;
+  }
+  const getExportJob = (id) =>
+    store('exportJobs', 'readonly', (s) => reqAsPromise(s.get(id)));
   const listExportJobs = (runId) =>
     store('exportJobs', 'readonly', (s) => reqAsPromise(s.index('by-run').getAll(runId)));
 
@@ -240,7 +255,7 @@
     DB_NAME, openDB, createRun, getRun, patchRun, listRuns, findUnfinishedRun,
     deleteRun, upsertPosts, getPosts, countPosts,
     putThreadJob, getThreadJob, listThreadJobs, patchThreadJob,
-    putExportJob, listExportJobs, listProfiles, getProfile, editProfile, readProfileArchive,
+    putExportJob, getExportJob, listExportJobs, listProfiles, getProfile, editProfile, readProfileArchive,
     storageEstimate, resetForTests
   };
 })();

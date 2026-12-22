@@ -23,6 +23,8 @@ let ctx = null;
 let tabId = null;
 let quickSettings = null;
 let quickInit = false;
+let quickDirty = false;
+let submitting = false;
 
 function send(msg) {
   return chrome.runtime.sendMessage(msg);
@@ -63,8 +65,9 @@ function render() {
 
   const hasRun = !!run;
   $('xar-progress').hidden = !hasRun && state === 'idle';
-  const posts = controller && controller.posts != null ? controller.posts : (run && run.stats && run.stats.posts) || 0;
-  $('xar-count').textContent = String(posts);
+  const posts = run?.stats?.posts ?? controller?.posts ?? 0;
+  $('xar-count').textContent = posts.toLocaleString() +
+    (run?.settings?.maxPosts ? ' / ' + run.settings.maxPosts.toLocaleString() : '');
   const elapsed = controller && controller.activeElapsedMs != null
     ? controller.activeElapsedMs
     : (run && run.runtime && run.runtime.activeElapsedMs) || 0;
@@ -76,7 +79,7 @@ function render() {
     ? fmtTime(run.runtime.lastSavedAt) : '—';
   const reason = controller?.stopReason || run?.stopReason;
   $('xar-stopreason').textContent = STOP_LABELS[reason] || reason || '—';
-  const msg = (controller && controller.message) || '';
+  const msg = controller?.message === STOP_LABELS[reason] ? '' : controller?.message || '';
   $('xar-msg').hidden = !msg;
   if (msg) $('xar-msg').textContent = msg;
 
@@ -91,9 +94,13 @@ function render() {
   $('xar-resume').disabled = !(hasRun && (state === 'paused' || (run && ['paused', 'running', 'resting'].includes(run.state) && !active)));
   $('xar-stop').disabled = !(hasRun && (active || state === 'paused'));
   for (const id of ['xar-pause', 'xar-resume', 'xar-stop']) $(id).hidden = $(id).disabled;
-  $('xar-export').disabled = !hasRun;
-  $('xar-mediazip').hidden = !hasRun || XA.messages.UNFINISHED_STATES.includes(state);
-  $('xar-mediazip').disabled = $('xar-mediazip').hidden;
+  $('xar-export').disabled = !hasRun || submitting;
+  $('xar-mediazip').hidden = !hasRun;
+  $('xar-mediazip').disabled = submitting;
+  if (!submitting) {
+    $('xar-download').textContent = XA.messages.exportText(ctx.download);
+    $('xar-download').classList.toggle('warn', ctx.download?.state === 'failed');
+  }
 }
 
 let refreshing = false;
@@ -149,6 +156,7 @@ function populatePresetSelect() {
 
 function fillQuickForm(s) {
   quickSettings = Object.assign({}, s, { media: Object.assign({}, (s && s.media) || {}) });
+  quickDirty = false;
   $('xar-q-preset').value = s.preset || 'balanced';
   $('xar-q-max-minutes').value = s.maxActiveDurationMs == null ? '' : Math.round(s.maxActiveDurationMs / 60000);
   $('xar-q-max-posts').value = s.maxPosts == null ? '' : s.maxPosts;
@@ -178,6 +186,8 @@ function setQuickStatus(text) {
 }
 
 async function saveQuickSettings() {
+  const limit = $('xar-q-max-posts');
+  if (!limit.reportValidity()) return false;
   const formats = [];
   if ($('xar-q-fmt-json').checked) formats.push('json');
   if ($('xar-q-fmt-html').checked) formats.push('html');
@@ -216,6 +226,8 @@ async function saveQuickSettings() {
     const errs = resp.errors && Object.keys(resp.errors).length
       ? ' — ' + Object.values(resp.errors).join('; ') : '';
     setQuickStatus((mediaError ? 'Saved. ' + mediaError : 'Saved') + errs);
+    setTimeout(() => setQuickStatus(''), 5000);
+    return !errs;
   } else {
     setQuickStatus('Save failed');
   }
@@ -238,9 +250,40 @@ async function resetQuickSettings() {
   setTimeout(() => setQuickStatus(''), 5000);
 }
 
+async function download(media) {
+  const runId = ctx?.run?.id;
+  if (!runId || submitting) return;
+  submitting = true;
+  render();
+  setStatus(media ? 'Checking image access…' : 'Preparing download…');
+  try {
+    if (media) {
+      const consent = await XA.mediaConsent.request();
+      if (!consent.granted) throw new Error(consent.error);
+    }
+    const formats = media ? ['mediazip'] : [
+      ...($('xar-q-fmt-json').checked ? ['json'] : []),
+      ...($('xar-q-fmt-html').checked ? ['html'] : [])
+    ];
+    const result = await send({ type: M.EXPORT_RUN, runId, formats, media });
+    if (!result?.ok) throw new Error(result?.error || 'Download did not start.');
+    setStatus('');
+  } catch (error) {
+    setStatus(error.message + ' You can save JSON directly in Archives.');
+  } finally {
+    submitting = false;
+    await refresh();
+  }
+}
+
 function wire() {
+  document.querySelector('.xar-quick').addEventListener('input', () => { quickDirty = true; });
   const start = async (incremental) => {
     if (!ctx || !ctx.source.supported) return;
+    if (quickDirty && !await saveQuickSettings()) {
+      setStatus('Check quick settings before starting.');
+      return;
+    }
     setStatus('Starting…');
     const settings = (await send({ type: M.GET_SETTINGS })).settings;
     const resp = await send({ type: M.START_RUN, tabId, source: ctx.source, settings, incremental,
@@ -263,37 +306,14 @@ function wire() {
   });
   $('xar-stop').addEventListener('click', async () => {
     if (!ctx.run) return;
-    await send({ type: M.STOP_RUN, runId: ctx.run.id });
+    try {
+      const result = await send({ type: M.STOP_RUN, runId: ctx.run.id });
+      if (!result?.ok) setStatus(result?.error || 'Check the saved run in Archives.');
+    } catch (error) { setStatus(error.message); }
     await refresh();
   });
-  $('xar-export').addEventListener('click', async () => {
-    if (!ctx.run) return;
-    setStatus('Exporting…');
-    const formats = (await send({ type: M.GET_SETTINGS })).settings.exportFormats;
-    const resp = await send({ type: M.EXPORT_RUN, runId: ctx.run.id, formats, media: false });
-    setStatus(resp && resp.ok ? 'Exported: ' + (resp.files || []).join(', ')
-      : (resp && resp.error) || 'Export failed');
-    await refresh();
-  });
-  $('xar-mediazip').addEventListener('click', async () => {
-    if (!ctx.run) return;
-    setStatus('Checking media permission…');
-    const consent = await XA.mediaConsent.request();
-    if (!consent.granted) {
-      setStatus(consent.error);
-      return;
-    }
-    setStatus('Building media ZIP…');
-    const resp = await send({ type: M.EXPORT_RUN, runId: ctx.run.id, formats: ['mediazip'], media: true });
-    if (resp && resp.ok) {
-      const s = resp.mediaSummary;
-      setStatus('Media ZIP saved' + (s ? ' (' + s.downloaded + '/' + s.total + ' images' +
-        (s.failed ? ', ' + s.failed + ' failed' : '') + ')' : ''));
-    } else {
-      setStatus((resp && resp.error) || 'Media ZIP failed');
-    }
-    await refresh();
-  });
+  $('xar-export').addEventListener('click', () => download(false));
+  $('xar-mediazip').addEventListener('click', () => download(true));
   $('xar-archives').addEventListener('click', async () => {
     await send({ type: M.OPEN_ARCHIVE_PAGE, runId: ctx?.run?.id });
   });

@@ -17,13 +17,16 @@
     const ms = mediaSettings || {};
     const targets = [];
     const seenUrls = new Set();
+    const counts = new Map();
     const push = (post, url, kind) => {
       if (!isFetchableImage(url)) return;
       const setting = KIND_BY_SETTING[kind];
       if (setting && ms[setting] === false) return;
       if (seenUrls.has(url)) return;
       seenUrls.add(url);
-      const perPost = targets.filter((t) => t.tweetId === post.id && t.kind === kind).length;
+      const key = post.id + ':' + kind;
+      const perPost = counts.get(key) || 0;
+      counts.set(key, perPost + 1);
       targets.push({ tweetId: post.id || 'post', kind, index: perPost, url });
     };
     for (const post of posts || []) {
@@ -76,31 +79,29 @@
 
   function buildManifest(targets, results, failures) {
     const entries = [];
+    const errors = new Map((failures || []).map((f) => [f.url, f.error]));
     for (const t of targets) {
       const r = results && results.get(t.url);
-      const fail = (failures || []).find((f) => f.url === t.url);
       entries.push({
         url: t.url,
         tweet_id: t.tweetId,
         kind: t.kind,
         index: t.index,
         local_path: r ? r.path : null,
-        bytes: r ? r.bytes.length : null,
-        error: r ? null : (fail ? String(fail.error) : 'not downloaded')
+        bytes: r ? r.size ?? r.bytes.length : null,
+        error: r ? null : String(errors.get(t.url) || 'not downloaded')
       });
     }
     return { generated_at: XA.util.nowIso(), entries };
   }
 
-  function buildMediaZip(opts) {
+  function mediaDocuments(opts) {
     const o = opts || {};
-    const fflate = o.fflate || globalThis.fflate;
-    if (!fflate || !fflate.zipSync) throw new Error('fflate is not loaded');
     const posts = o.posts || [];
     const run = o.run || {};
     const results = o.results || new Map();
     const failures = o.failures || [];
-    const targets = collectMediaTargets(posts, o.mediaSettings);
+    const targets = o.targets || collectMediaTargets(posts, o.mediaSettings);
 
     const mediaMap = {};
     for (const t of targets) {
@@ -122,16 +123,38 @@
     files['archive.json'] = enc.encode(JSON.stringify(envelope, null, 2));
     files['index.html'] = enc.encode(offlineHtml);
     files['media-manifest.json'] = enc.encode(JSON.stringify(manifest, null, 2));
-    for (const t of targets) {
-      const r = results.get(t.url);
-      if (r && r.path) files[r.path] = r.bytes;
-    }
-    const zipBytes = fflate.zipSync(files, { level: 6 });
-    return { zipBytes, manifest, mediaMap, targetCount: targets.length };
+    return { files, manifest, mediaMap, targets };
+  }
+
+  // Hand completed chunks to the browser's Blob storage. Keep only the
+  // central directory and small Blob references in the JS heap.
+  function createVolume(maxBytes = 512 * 1024 * 1024) {
+    const { Zip, ZipPassThrough } = globalThis.fflate;
+    const chunks = [];
+    let size = 0;
+    let entries = 0;
+    const zip = new Zip((error, chunk) => {
+      if (error) throw error;
+      chunks.push(new Blob([chunk]));
+      size += chunk.length;
+    });
+    return {
+      full: (length) => entries > 0 && (size + length > maxBytes || entries >= 60000),
+      add(path, bytes) {
+        const file = new ZipPassThrough(path);
+        zip.add(file);
+        file.push(bytes, true);
+        entries++;
+      },
+      finish() {
+        zip.end();
+        return new Blob(chunks, { type: 'application/zip' });
+      }
+    };
   }
 
   XA.mediaZip = {
     isFetchableImage, collectMediaTargets, extFromContentType, extFromUrl, extFor,
-    mediaPathFor, sanitizeZipDir, buildManifest, buildMediaZip
+    mediaPathFor, sanitizeZipDir, buildManifest, mediaDocuments, createVolume
   };
 })();

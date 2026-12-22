@@ -31,6 +31,8 @@ describe('extension and suffix handling', () => {
       .toBe('archive_42_snapshot.json');
     expect(filenameFor({ ...ctx, template: 'archive_%num_%ext', ext: 'json', suffix: '_snapshot' }))
       .toBe('archive_42_json_snapshot');
+    expect(filenameFor({ ...ctx, template: 'archive.%ext', ext: 'zip', suffix: '_part001' }))
+      .toBe('archive_part001.zip');
   });
 });
 
